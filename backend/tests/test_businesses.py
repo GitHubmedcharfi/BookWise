@@ -165,33 +165,15 @@ def test_create_business_atomic(
 
     from app.modules.businesses import service as biz_service
 
-    def _bomb_create(
-        self: biz_service.BusinessService,
-        payload: Any,
-        owner: Any,
-    ) -> Any:
-        # Insert the business and flush so it gets an id …
-        biz = Business(
-            name=payload.name,
-            description=payload.description,
-            address=payload.address,
-            phone=payload.phone,
-            timezone=payload.timezone,
-            currency=(payload.currency or "TND").upper(),
-            status=BusinessStatus.ACTIVE.value,
-        )
-        self.db.add(biz)
-        self.db.flush()
-        # … then simulate a failure before the membership is added.
+    def _fail_member(*args: Any, **kwargs: Any) -> Any:
         raise OperationalError("simulated membership failure", {}, Exception())
 
-    monkeypatch.setattr(biz_service.BusinessService, "create", _bomb_create)
+    monkeypatch.setattr(biz_service, "BusinessMember", _fail_member)
 
-    resp = _create_business(client, _auth_headers(user_a), name="Atomic Fail")
-    # Service raises; the transaction must have been rolled back.
-    assert resp.status_code == 500
+    with pytest.raises(OperationalError):
+        _create_business(client, _auth_headers(user_a), name="Atomic Fail")
 
-    # Verify no business row survived.
+    # Verify no business row survived after rollback.
     db.rollback()
     count = db.query(Business).filter_by(name="Atomic Fail").count()
     assert count == 0

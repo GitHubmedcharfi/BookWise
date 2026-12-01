@@ -1,7 +1,6 @@
 """Business service: all business logic and database transactions live here."""
 
 import logging
-import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,32 +24,6 @@ from app.modules.businesses.schemas import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Error factories ---------------------------------------------------------
-
-
-def _not_found() -> AppError:
-    return AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
-
-
-def _not_a_member() -> AppError:
-    return AppError(403, "NOT_A_BUSINESS_MEMBER", "You are not a member of this business.")
-
-
-def _insufficient_role() -> AppError:
-    return AppError(
-        403,
-        "INSUFFICIENT_BUSINESS_ROLE",
-        "You do not have the required role for this action.",
-    )
-
-
-def _business_suspended() -> AppError:
-    return AppError(
-        403,
-        "BUSINESS_SUSPENDED",
-        "This business is suspended and cannot be modified.",
-    )
 
 
 # Helpers -----------------------------------------------------------------
@@ -228,21 +201,3 @@ class BusinessService:
             for business, member in rows
         ]
         return MyBusinessListResponse(items=items, total=len(items))
-
-    # ------------------------------------------------------------------
-    # Shared lookups (also used by dependencies.py)
-    # ------------------------------------------------------------------
-
-    def get_business(self, business_id: uuid.UUID) -> Business | None:
-        return self.db.get(Business, business_id)
-
-    def get_active_membership(
-        self, business_id: uuid.UUID, user_id: uuid.UUID
-    ) -> BusinessMember | None:
-        return self.db.scalar(
-            select(BusinessMember).where(
-                BusinessMember.business_id == business_id,
-                BusinessMember.user_id == user_id,
-                BusinessMember.status == MemberStatus.ACTIVE.value,
-            )
-        )

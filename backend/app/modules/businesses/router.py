@@ -24,9 +24,6 @@ router = APIRouter(tags=["businesses"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 
-# Reusable owner-only access dependency (used by PATCH endpoint).
-_owner_access = Depends(require_business_access(roles=()))
-
 # We instantiate the dependency once and annotate its return type for IDE support.
 OwnerAccess = Annotated[BusinessContext, Depends(require_business_access())]
 

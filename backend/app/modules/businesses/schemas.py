@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -69,16 +69,13 @@ class BusinessUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Annotated[str | None, Field(min_length=1, max_length=160)] = Field(
-        default=...,  # sentinel – we detect absence via model_fields_set
-        exclude=True,  # don't serialize the sentinel
-    )
-    description: str | None = Field(default=...)
-    address: str | None = Field(default=...)
-    phone: Annotated[str | None, Field(max_length=30)] = Field(default=...)
-    timezone: str | None = Field(default=...)
-    status: str | None = Field(default=...)
-    currency: str | None = Field(default=...)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    address: str | None = None
+    phone: str | None = Field(default=None, max_length=30)
+    timezone: str | None = None
+    status: str | None = None
+    currency: str | None = None
 
     # We use a plain dict to hold only what the caller sent.
     # Pydantic's model_fields_set gives us exactly the keys present in the body.
