@@ -86,7 +86,10 @@ def _migrated_database() -> Iterator[None]:
 def _truncate_tables() -> None:
     with engine.begin() as connection:
         connection.execute(
-            text("TRUNCATE TABLE refresh_tokens, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE business_members, businesses, refresh_tokens, users"
+                " RESTART IDENTITY CASCADE"
+            )
         )
 
 

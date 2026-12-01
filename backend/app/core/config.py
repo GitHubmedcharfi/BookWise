@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     access_token_minutes: int = 15
     refresh_token_days: int = 7
 
+    # Business defaults
+    default_currency: str = "TND"
+
 
 @lru_cache
 def get_settings() -> Settings:
