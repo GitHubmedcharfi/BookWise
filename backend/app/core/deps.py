@@ -43,6 +43,16 @@ def get_current_user(
     return user
 
 
+def get_optional_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    db: Annotated[Session, Depends(get_db)],
+) -> User | None:
+    """Return the authenticated user when a Bearer token is provided, else None."""
+    if credentials is None or not credentials.credentials:
+        return None
+    return get_current_user(credentials, db)
+
+
 def require_platform_admin(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
@@ -56,4 +66,5 @@ def require_platform_admin(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+OptionalCurrentUser = Annotated[User | None, Depends(get_optional_current_user)]
 PlatformAdmin = Annotated[User, Depends(require_platform_admin)]

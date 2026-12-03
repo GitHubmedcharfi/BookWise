@@ -16,16 +16,10 @@ def _load_env() -> None:
     for path in (REPO_ROOT / ".env", BACKEND_DIR / ".env"):
         if path.exists():
             values.update(
-                {
-                    key: value
-                    for key, value in dotenv_values(path).items()
-                    if value is not None
-                }
+                {key: value for key, value in dotenv_values(path).items() if value is not None}
             )
 
-    test_database_url = os.environ.get("TEST_DATABASE_URL") or values.get(
-        "TEST_DATABASE_URL"
-    )
+    test_database_url = os.environ.get("TEST_DATABASE_URL") or values.get("TEST_DATABASE_URL")
     if not test_database_url:
         raise RuntimeError("TEST_DATABASE_URL must be set to run the test suite.")
 
@@ -87,7 +81,9 @@ def _truncate_tables() -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "TRUNCATE TABLE business_members, businesses, refresh_tokens, users"
+                "TRUNCATE TABLE bookings, schedule_exceptions, working_hours,"
+                " business_hours, staff_services, staff_profiles, services,"
+                " business_members, businesses, refresh_tokens, users"
                 " RESTART IDENTITY CASCADE"
             )
         )

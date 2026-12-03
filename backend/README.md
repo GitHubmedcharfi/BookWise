@@ -64,18 +64,53 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 |--------|------|------|-------------|
 | GET | `/users/me` | ✅ | Return the authenticated user's profile |
 
-### Businesses (`/api/v1`)  ✨ new in this step
+### Businesses (`/api/v1`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/businesses` | ✅ | Create a business; caller becomes OWNER |
+| GET | `/businesses/{business_id}` | ✅ MEMBER | Read business details (members only) |
 | PATCH | `/businesses/{business_id}` | ✅ OWNER | Partial update of business profile |
-| GET | `/me/businesses` | ✅ | List businesses where caller has an ACTIVE membership |
+| PATCH | `/businesses/{business_id}/status` | ✅ OWNER | Activate or pause the business |
+| GET | `/me/businesses` | ✅ | List associated businesses with role and membership status |
 
-> **Note – additions to the Phase 1 outline**:
-> `POST /businesses` and `GET /me/businesses` are not in the original Phase 1
-> API outline.  They are required to satisfy FR-BIZ-01 and to list a user's
-> own businesses without a separate admin query.
+### Staff (`/api/v1`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | `/businesses/{business_id}/staff` | ✅ OWNER | Add registered user as staff (201) or reactivate (200) |
+| GET | `/businesses/{business_id}/staff` | Optional | List business staff (pagination, status/service filters) |
+| GET | `/businesses/{business_id}/staff/{staff_id}` | ✅ MEMBER | Staff detail (contact fields are owner-only) |
+| PATCH | `/businesses/{business_id}/staff/{staff_id}` | ✅ OWNER | Update display name, phone, or status |
+| PATCH | `/businesses/{business_id}/staff/{staff_id}/status` | ✅ OWNER | Activate or deactivate the staff profile |
+
+### Services (`/api/v1`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ MEMBER | List services assigned to a staff member |
+| PUT | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ OWNER | Replace the full set of assigned services |
+
+### Schedules (`/api/v1`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/businesses/{business_id}/hours` | ✅ MEMBER | Weekly business opening hours |
+| PUT | `/businesses/{business_id}/hours` | ✅ OWNER | Replace weekly opening hours |
+| GET | `/businesses/{business_id}/staff/{staff_id}/working-hours` | ✅ MEMBER | Staff weekly working hours |
+| PUT | `/businesses/{business_id}/staff/{staff_id}/working-hours` | ✅ OWNER | Replace staff weekly working hours |
+| GET | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ MEMBER | List dated exceptions |
+| POST | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ OWNER | Create an exception (vacation, sick leave, PTO…) |
+| PATCH | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Update an exception |
+| DELETE | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Delete an exception |
+
+> **Notes**
+> - Weekdays use ISO numbering (`0` = Monday … `6` = Sunday).
+> - Multiple intervals per weekday model split shifts; gaps model breaks.
+>   A day without intervals is closed.
+> - Staff invitations are not implemented: staff must already have an account.
+> - `PATCH /staff/{staff_id}` and `PUT /staff/{staff_id}/services` remain as
+>   hidden legacy aliases and are not part of the documented API.
 
 ---
 
@@ -96,11 +131,21 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 | 403 | `INSUFFICIENT_BUSINESS_ROLE` | Caller's role does not permit this action |
 | 403 | `BUSINESS_SUSPENDED` | Business is suspended; writes are blocked |
 | 404 | `not_found` | Generic HTTP 404 |
-| 404 | `BUSINESS_NOT_FOUND` | No business with that UUID |
+| 404 | `BUSINESS_NOT_FOUND` | No business with that UUID (or suspended for non-members) |
+| 404 | `USER_NOT_FOUND` | No registered user with that email |
+| 404 | `STAFF_NOT_FOUND` | Staff profile absent or belongs to another business |
+| 404 | `SCHEDULE_EXCEPTION_NOT_FOUND` | Exception absent or belongs to another staff profile |
 | 409 | `email_already_exists` | Registration email already in use |
-| 422 | `validation_error` | Request body/parameter failed validation |
+| 409 | `STAFF_ALREADY_EXISTS` | User is already an ACTIVE staff member of this business |
+| 409 | `STAFF_HAS_UPCOMING_BOOKINGS` | Cannot deactivate staff with future CONFIRMED bookings |
+| 422 | `validation_error` | Validation failed (including overlapping/invalid intervals) |
 | 422 | `FIELD_IMMUTABLE` | Attempted to change an immutable field (`currency`) |
 | 422 | `INVALID_STATUS_TRANSITION` | Status change not permitted (e.g. → SUSPENDED by non-admin) |
+| 422 | `INVALID_TIME_RANGE` | Updated schedule exception ends before it starts |
+| 422 | `USER_DISABLED` | Target user account is disabled |
+| 422 | `SERVICE_NOT_IN_BUSINESS` | Service does not exist in this business |
+| 422 | `SERVICE_INACTIVE` | Newly assigned service is INACTIVE |
+| 422 | `STAFF_INACTIVE` | Cannot assign services/work to an INACTIVE staff profile |
 
 ---
 
@@ -112,11 +157,13 @@ backend/
 │   └── versions/
 │       ├── 20261122_0001_create_users.py
 │       ├── 20261122_0002_create_refresh_tokens.py
-│       └── 20261130_0003_create_businesses.py   ← new
+│       ├── 20261130_0003_create_businesses.py
+│       ├── 20261201_0004_create_services_staff_bookings.py
+│       └── 20261203_0005_create_schedules.py
 ├── app/
 │   ├── api/v1/router.py
 │   ├── core/
-│   │   ├── config.py          ← added DEFAULT_CURRENCY
+│   │   ├── config.py
 │   │   ├── deps.py            ← get_current_user (reused, not duplicated)
 │   │   ├── error_handlers.py
 │   │   ├── errors.py
@@ -124,13 +171,23 @@ backend/
 │   ├── db/
 │   │   ├── base.py
 │   │   ├── models/
-│   │   │   ├── business.py    ← new: Business, BusinessMember
+│   │   │   ├── booking.py
+│   │   │   ├── business.py    ← Business, BusinessMember
 │   │   │   ├── refresh_token.py
+│   │   │   ├── schedule.py    ← BusinessHours, WorkingHours, ScheduleException
+│   │   │   ├── service.py
+│   │   │   ├── staff.py       ← StaffProfile, StaffService
 │   │   │   └── user.py
 │   │   └── session.py
 │   ├── modules/
-│   │   ├── businesses/        ← new module
+│   │   ├── businesses/
 │   │   │   ├── dependencies.py   ← require_business_access()
+│   │   │   ├── repository.py
+│   │   │   ├── router.py
+│   │   │   ├── schemas.py
+│   │   │   └── service.py
+│   │   ├── staff/
+│   │   │   ├── repository.py
 │   │   │   ├── router.py
 │   │   │   ├── schemas.py
 │   │   │   └── service.py
@@ -139,8 +196,9 @@ backend/
 └── tests/
     ├── conftest.py
     ├── test_auth_*.py
-    ├── test_businesses.py     ← new
-    └── ...
+    ├── test_businesses.py
+    ├── test_business_staff_management.py
+    └── test_staff.py
 ```
 
 ---

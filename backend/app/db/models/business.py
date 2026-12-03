@@ -2,7 +2,16 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, Uuid, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -38,7 +47,7 @@ class Business(Base):
         primary_key=True,
         default=uuid.uuid4,
     )
-    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     description: Mapped[str | None] = mapped_column(Text)
     address: Mapped[str | None] = mapped_column(String(500))
     phone: Mapped[str | None] = mapped_column(String(30))
@@ -68,6 +77,11 @@ class BusinessMember(Base):
     __table_args__ = (
         CheckConstraint("role IN ('OWNER', 'STAFF')", name="role_valid"),
         CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="status_valid"),
+        UniqueConstraint(
+            "business_id",
+            "user_id",
+            name="uq_business_members_business_id_user_id",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
