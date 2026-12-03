@@ -88,8 +88,21 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ MEMBER | List services assigned to a staff member |
-| PUT | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ OWNER | Replace the full set of assigned services |
+| POST | `/businesses/{business_id}/services` | ✅ OWNER | Create a service in the catalogue |
+| GET | `/businesses/{business_id}/services` | Optional | List services (public sees ACTIVE only while business is ACTIVE) |
+| GET | `/businesses/{business_id}/services/{service_id}` | Optional | Read one service with catalogue visibility rules |
+| PATCH | `/businesses/{business_id}/services/{service_id}` | ✅ OWNER | Partially update a service or change status |
+| GET | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ MEMBER | List assigned services with current status |
+| PUT | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ OWNER | Atomically replace assigned services |
+
+> **Service notes**
+> - Services are never hard-deleted; deactivate with `status=inactive` to
+>   preserve historical bookings and staff assignments.
+> - Active service names are unique per business, case-insensitively.
+> - `price_amount` is stored as exact `NUMERIC(10,2)` and serialized as a
+>   decimal string in JSON.
+> - Staff assignment rejects missing, cross-business, and inactive services;
+>   failed replacements change nothing.
 
 ### Schedules (`/api/v1`)
 
@@ -135,16 +148,18 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 | 404 | `USER_NOT_FOUND` | No registered user with that email |
 | 404 | `STAFF_NOT_FOUND` | Staff profile absent or belongs to another business |
 | 404 | `SCHEDULE_EXCEPTION_NOT_FOUND` | Exception absent or belongs to another staff profile |
+| 404 | `SERVICE_NOT_FOUND` | Service absent, belongs to another business, or is not publicly visible |
 | 409 | `email_already_exists` | Registration email already in use |
 | 409 | `STAFF_ALREADY_EXISTS` | User is already an ACTIVE staff member of this business |
 | 409 | `STAFF_HAS_UPCOMING_BOOKINGS` | Cannot deactivate staff with future CONFIRMED bookings |
+| 409 | `SERVICE_NAME_EXISTS` | An ACTIVE service with the same name already exists in this business |
 | 422 | `validation_error` | Validation failed (including overlapping/invalid intervals) |
 | 422 | `FIELD_IMMUTABLE` | Attempted to change an immutable field (`currency`) |
 | 422 | `INVALID_STATUS_TRANSITION` | Status change not permitted (e.g. → SUSPENDED by non-admin) |
 | 422 | `INVALID_TIME_RANGE` | Updated schedule exception ends before it starts |
 | 422 | `USER_DISABLED` | Target user account is disabled |
-| 422 | `SERVICE_NOT_IN_BUSINESS` | Service does not exist in this business |
-| 422 | `SERVICE_INACTIVE` | Newly assigned service is INACTIVE |
+| 422 | `SERVICE_NOT_IN_BUSINESS` | One or more services do not exist in this business |
+| 422 | `SERVICE_INACTIVE` | One or more services in the assignment body are INACTIVE |
 | 422 | `STAFF_INACTIVE` | Cannot assign services/work to an INACTIVE staff profile |
 
 ---
@@ -159,7 +174,8 @@ backend/
 │       ├── 20261122_0002_create_refresh_tokens.py
 │       ├── 20261130_0003_create_businesses.py
 │       ├── 20261201_0004_create_services_staff_bookings.py
-│       └── 20261203_0005_create_schedules.py
+│       ├── 20261203_0005_create_schedules.py
+│       └── 20261203_0006_service_catalogue.py
 ├── app/
 │   ├── api/v1/router.py
 │   ├── core/
@@ -186,6 +202,11 @@ backend/
 │   │   │   ├── router.py
 │   │   │   ├── schemas.py
 │   │   │   └── service.py
+│   │   ├── services/
+│   │   │   ├── repository.py
+│   │   │   ├── router.py
+│   │   │   ├── schemas.py
+│   │   │   └── service.py
 │   │   ├── staff/
 │   │   │   ├── repository.py
 │   │   │   ├── router.py
@@ -198,6 +219,7 @@ backend/
     ├── test_auth_*.py
     ├── test_businesses.py
     ├── test_business_staff_management.py
+    ├── test_services.py
     └── test_staff.py
 ```
 

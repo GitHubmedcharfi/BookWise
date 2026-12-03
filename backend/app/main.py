@@ -25,7 +25,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "Services",
-        "description": "Services assigned to staff members.",
+        "description": ("Business service catalogue and staff-to-service assignments."),
     },
     {
         "name": "Schedules",

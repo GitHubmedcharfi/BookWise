@@ -3,6 +3,7 @@
 import uuid
 from collections import defaultdict
 from datetime import UTC, datetime, time
+from decimal import Decimal
 from typing import Any
 
 from pydantic import (
@@ -16,6 +17,7 @@ from pydantic import (
 )
 
 from app.db.models.schedule import ScheduleExceptionType
+from app.db.models.service import ServiceStatus
 from app.db.models.staff import StaffStatus
 
 
@@ -359,11 +361,24 @@ class StaffListResponse(BaseModel):
     offset: int
 
 
+class AssignedServiceRead(BaseModel):
+    """A service currently assigned to a staff member, with current status."""
+
+    id: uuid.UUID
+    name: str
+    status: ServiceStatus
+    duration_minutes: int
+    buffer_minutes: int
+    price_amount: Decimal
+    currency: str
+
+
 class StaffServicesRead(BaseModel):
     """Response body for the staff services endpoints."""
 
     staff_id: uuid.UUID
     service_ids: list[uuid.UUID]
+    services: list[AssignedServiceRead]
 
 
 class ScheduleExceptionRead(BaseModel):

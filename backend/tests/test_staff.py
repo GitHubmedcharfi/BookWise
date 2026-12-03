@@ -814,7 +814,7 @@ def test_service_assignment_rules(
     assert inactive_svc_resp.status_code == 422
     assert inactive_svc_resp.json()["error"]["code"] == "SERVICE_INACTIVE"
 
-    # Already-assigned service that later became INACTIVE is kept by PUT
+    # A previously assigned service that became INACTIVE is rejected on PUT
     svc_a_active_obj = db.get(Service, svc_a_active.id)
     assert svc_a_active_obj is not None
     svc_a_active_obj.status = ServiceStatus.INACTIVE.value
@@ -826,11 +826,13 @@ def test_service_assignment_rules(
         json={"service_ids": [str(svc_a_active.id), str(svc_a_new.id)]},
         headers=owner_a_headers,
     )
-    assert keep_old_resp.status_code == 200, keep_old_resp.text
-    assert set(keep_old_resp.json()["service_ids"]) == {
-        str(svc_a_active.id),
-        str(svc_a_new.id),
+    assert keep_old_resp.status_code == 422
+    assert keep_old_resp.json()["error"]["code"] == "SERVICE_INACTIVE"
+    assigned_ids = {
+        row.service_id
+        for row in db.query(StaffService).filter_by(staff_id=uuid.UUID(staff_id)).all()
     }
+    assert assigned_ids == {svc_a_active.id}
 
     # Deactivated staff -> 422 STAFF_INACTIVE
     client.patch(

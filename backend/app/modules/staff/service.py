@@ -30,6 +30,7 @@ from app.db.models import (
 )
 from app.modules.staff.repository import StaffRepository
 from app.modules.staff.schemas import (
+    AssignedServiceRead,
     OwnerStaffListItem,
     PublicStaffListItem,
     ScheduleExceptionCreate,
@@ -142,7 +143,7 @@ class StaffServiceManager:
                     select(StaffService.service_id).where(StaffService.staff_id == profile.id)
                 )
             )
-            self._validate_service_assignments(business.id, payload.service_ids, existing_ids)
+            self._validate_service_assignments(business.id, payload.service_ids)
             for sid in payload.service_ids:
                 if sid not in existing_ids:
                     self.db.add(StaffService(staff_id=profile.id, service_id=sid))
@@ -347,7 +348,7 @@ class StaffServiceManager:
         removed_ids = existing_ids - requested_set
 
         if requested_ids:
-            self._validate_service_assignments(staff.business_id, requested_ids, existing_ids)
+            self._validate_service_assignments(staff.business_id, requested_ids)
 
         if removed_ids:
             self.db.execute(
@@ -366,7 +367,12 @@ class StaffServiceManager:
             "Staff services replaced",
             extra={"business_id": str(staff.business_id), "staff_id": str(staff.id)},
         )
-        return StaffServicesRead(staff_id=staff.id, service_ids=requested_ids)
+        services_by_id = {
+            service.id: service
+            for service in self.db.scalars(select(Service).where(Service.id.in_(requested_ids)))
+        }
+        services = [services_by_id[sid] for sid in requested_ids]
+        return self._to_staff_services_read(staff.id, services)
 
     def get_staff(
         self,
@@ -432,13 +438,8 @@ class StaffServiceManager:
     ) -> StaffServicesRead:
         staff = self._get_staff_in_business(business_id, staff_id)
         active_only = membership.role != MemberRole.OWNER.value
-        return StaffServicesRead(
-            staff_id=staff.id,
-            service_ids=self._load_service_ids_for_staff(
-                staff.id,
-                active_only=active_only,
-            ),
-        )
+        services = self._load_assigned_services(staff.id, active_only=active_only)
+        return self._to_staff_services_read(staff.id, services)
 
     def replace_staff_services(
         self,
@@ -711,26 +712,45 @@ class StaffServiceManager:
         self,
         business_id: uuid.UUID,
         service_ids: list[uuid.UUID],
-        existing_ids: set[uuid.UUID],
     ) -> None:
         services_by_id = {
             service.id: service
             for service in self.db.scalars(select(Service).where(Service.id.in_(service_ids)))
         }
-        for sid in service_ids:
-            service = services_by_id.get(sid)
-            if service is None or service.business_id != business_id:
-                raise AppError(
-                    422,
-                    "SERVICE_NOT_IN_BUSINESS",
-                    "Service does not belong to this business.",
-                )
-            if sid not in existing_ids and service.status != ServiceStatus.ACTIVE.value:
-                raise AppError(
-                    422,
-                    "SERVICE_INACTIVE",
-                    "Cannot assign an inactive service.",
-                )
+
+        invalid_ids = [
+            sid
+            for sid in service_ids
+            if sid not in services_by_id or services_by_id[sid].business_id != business_id
+        ]
+        if invalid_ids:
+            raise AppError(
+                422,
+                "SERVICE_NOT_IN_BUSINESS",
+                "Some services do not belong to this business.",
+                details=[
+                    {
+                        "field": "service_ids",
+                        "invalid_service_ids": [str(sid) for sid in invalid_ids],
+                    }
+                ],
+            )
+
+        inactive_ids = [
+            sid for sid in service_ids if services_by_id[sid].status != ServiceStatus.ACTIVE.value
+        ]
+        if inactive_ids:
+            raise AppError(
+                422,
+                "SERVICE_INACTIVE",
+                "Inactive services cannot be assigned.",
+                details=[
+                    {
+                        "field": "service_ids",
+                        "inactive_service_ids": [str(sid) for sid in inactive_ids],
+                    }
+                ],
+            )
 
     def _load_service_ids_bulk(
         self,
@@ -762,6 +782,44 @@ class StaffServiceManager:
         active_only: bool,
     ) -> list[uuid.UUID]:
         return self._load_service_ids_bulk([staff_id], active_only=active_only).get(staff_id, [])
+
+    def _load_assigned_services(
+        self,
+        staff_id: uuid.UUID,
+        *,
+        active_only: bool,
+    ) -> list[Service]:
+        statement = (
+            select(Service)
+            .join(StaffService, StaffService.service_id == Service.id)
+            .where(StaffService.staff_id == staff_id)
+            .order_by(Service.name.asc(), Service.id.asc())
+        )
+        if active_only:
+            statement = statement.where(Service.status == ServiceStatus.ACTIVE.value)
+        return list(self.db.scalars(statement))
+
+    @staticmethod
+    def _to_staff_services_read(
+        staff_id: uuid.UUID,
+        services: list[Service],
+    ) -> StaffServicesRead:
+        return StaffServicesRead(
+            staff_id=staff_id,
+            service_ids=[service.id for service in services],
+            services=[
+                AssignedServiceRead(
+                    id=service.id,
+                    name=service.name,
+                    status=ServiceStatus(service.status),
+                    duration_minutes=service.duration_minutes,
+                    buffer_minutes=service.buffer_minutes,
+                    price_amount=service.price_amount,
+                    currency=service.currency,
+                )
+                for service in services
+            ],
+        )
 
     def _load_staff_identity(self, staff: StaffProfile) -> tuple[str, str]:
         row = self.db.execute(

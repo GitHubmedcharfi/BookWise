@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,6 +34,13 @@ class Service(Base):
         CheckConstraint("price_amount >= 0", name="price_non_negative"),
         CheckConstraint("status IN ('ACTIVE', 'INACTIVE')", name="status_valid"),
         Index("ix_services_business_id_status", "business_id", "status"),
+        Index(
+            "uq_services_business_id_active_name",
+            "business_id",
+            text("lower(name)"),
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
