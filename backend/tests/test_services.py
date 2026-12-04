@@ -494,4 +494,4 @@ def test_staff_assignment_rejects_invalid_and_inactive_services_atomically(
 
     public_staff = client.get(f"/api/v1/businesses/{business['id']}/staff")
     assert public_staff.status_code == 200
-    assert public_staff.json()["items"][0]["service_ids"] == []
+    assert set(public_staff.json()["items"][0]) == {"id", "display_name"}

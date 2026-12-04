@@ -35,7 +35,9 @@ from app.modules.staff.repository import StaffRepository
 from app.modules.staff.schemas import (
     AssignedServiceRead,
     OwnerStaffListItem,
+    PublicStaff,
     PublicStaffListItem,
+    PublicStaffListResponse,
     ScheduleExceptionCreate,
     ScheduleExceptionListResponse,
     ScheduleExceptionRead,
@@ -182,7 +184,7 @@ class StaffServiceManager:
         include_inactive: bool = False,
         limit: int = 50,
         offset: int = 0,
-    ) -> StaffListResponse:
+    ) -> StaffListResponse | PublicStaffListResponse:
         """List staff profiles for *business_id* with role-based field visibility."""
         business = self.db.get(Business, business_id)
         if business is None:
@@ -198,10 +200,10 @@ class StaffServiceManager:
                 )
             )
 
-        if business.status == BusinessStatus.SUSPENDED.value and caller_membership is None:
+        is_member = caller_membership is not None
+        if not is_member and business.status != BusinessStatus.ACTIVE.value:
             raise AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
 
-        is_member = caller_membership is not None
         is_owner = (
             caller_membership is not None and caller_membership.role == MemberRole.OWNER.value
         )
@@ -221,7 +223,10 @@ class StaffServiceManager:
             if not is_owner:
                 service_filter = service_filter.join(
                     Service, Service.id == StaffService.service_id
-                ).where(Service.status == ServiceStatus.ACTIVE.value)
+                ).where(
+                    Service.business_id == business_id,
+                    Service.status == ServiceStatus.ACTIVE.value,
+                )
             conditions.append(StaffProfile.id.in_(service_filter))
 
         total = self.db.scalar(select(func.count(StaffProfile.id)).where(*conditions)) or 0
@@ -269,10 +274,10 @@ class StaffServiceManager:
                 .offset(offset)
             )
         )
-        staff_ids = [profile.id for profile in profiles]
-        services_map = self._load_service_ids_bulk(staff_ids, active_only=True)
 
         if is_member:
+            staff_ids = [profile.id for profile in profiles]
+            services_map = self._load_service_ids_bulk(staff_ids, active_only=True)
             items = [
                 StaffMemberListItem(
                     id=profile.id,
@@ -282,16 +287,17 @@ class StaffServiceManager:
                 )
                 for profile in profiles
             ]
-        else:
-            items = [
-                PublicStaffListItem(
-                    id=profile.id,
-                    display_name=profile.display_name,
-                    service_ids=services_map.get(profile.id, []),
-                )
+            return StaffListResponse(items=items, total=total, limit=limit, offset=offset)
+
+        return PublicStaffListResponse(
+            items=[
+                PublicStaff(id=profile.id, display_name=profile.display_name)
                 for profile in profiles
-            ]
-        return StaffListResponse(items=items, total=total, limit=limit, offset=offset)
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     def update_staff(
         self,

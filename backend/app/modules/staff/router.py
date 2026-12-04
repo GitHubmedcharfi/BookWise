@@ -12,6 +12,7 @@ from app.db.models.staff import StaffStatus
 from app.db.session import get_db
 from app.modules.businesses.dependencies import BusinessContext, require_business_access
 from app.modules.staff.schemas import (
+    PublicStaffListResponse,
     ScheduleExceptionCreate,
     ScheduleExceptionListResponse,
     ScheduleExceptionRead,
@@ -93,12 +94,14 @@ def add_staff(
 
 @staff_router.get(
     "/businesses/{business_id}/staff",
-    response_model=StaffListResponse,
+    response_model=StaffListResponse | PublicStaffListResponse,
     summary="List staff for a business",
     description=(
         "List staff profiles with pagination and optional status/service "
-        "filtering. Public callers only see ACTIVE staff and public fields; "
-        "active business members may filter inactive staff."
+        "filtering. Public callers only see ACTIVE staff of an ACTIVE business "
+        "with public fields; active business members retain the richer member "
+        "view. The optional service_id filter restricts public results to active "
+        "staff assigned to an ACTIVE service of the same business."
     ),
     responses={
         404: {"description": "BUSINESS_NOT_FOUND"},
@@ -117,7 +120,7 @@ def list_staff(
     include_inactive: bool = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> StaffListResponse:
+) -> StaffListResponse | PublicStaffListResponse:
     return StaffServiceManager(db).list_staff(
         business_id,
         current_user,

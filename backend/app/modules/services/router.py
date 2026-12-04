@@ -11,6 +11,8 @@ from app.db.models.business import MemberRole
 from app.db.session import get_db
 from app.modules.businesses.dependencies import BusinessContext, require_business_access
 from app.modules.services.schemas import (
+    PublicService,
+    PublicServiceListResponse,
     ServiceCreate,
     ServiceListResponse,
     ServiceRead,
@@ -60,11 +62,12 @@ def create_service(
 
 @router.get(
     "/businesses/{business_id}/services",
-    response_model=ServiceListResponse,
+    response_model=ServiceListResponse | PublicServiceListResponse,
     summary="List business services",
     description=(
         "Owners see all services and may filter by status. Public callers and "
-        "non-owners see only ACTIVE services while the business itself is ACTIVE."
+        "non-owners see only ACTIVE services while the business itself is ACTIVE. "
+        "The optional q parameter matches service names case-insensitively."
     ),
     responses={
         404: {"description": "BUSINESS_NOT_FOUND"},
@@ -79,13 +82,18 @@ def list_services(
         str | None,
         Query(alias="status", description="Owner-only filter: active or inactive."),
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    q: Annotated[
+        str | None,
+        Query(description="Case-insensitive match on service name."),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> ServiceListResponse:
+) -> ServiceListResponse | PublicServiceListResponse:
     return ServiceCatalogue(db).list(
         business_id,
         current_user,
         status_filter=status_filter,
+        query=q,
         limit=limit,
         offset=offset,
     )
@@ -93,11 +101,12 @@ def list_services(
 
 @router.get(
     "/businesses/{business_id}/services/{service_id}",
-    response_model=ServiceRead,
+    response_model=ServiceRead | PublicService,
     summary="Get a service",
     description=(
-        "Return one service from the business catalogue. Inactive services are "
-        "visible only to owners of an ACTIVE membership."
+        "Return one service from the business catalogue. Public callers and "
+        "non-owners see only ACTIVE services of an ACTIVE business. Owners see "
+        "all statuses, including while the business is paused or suspended."
     ),
     responses={
         404: {"description": "BUSINESS_NOT_FOUND | SERVICE_NOT_FOUND"},
@@ -108,7 +117,7 @@ def get_service(
     service_id: ServiceIdPath,
     current_user: OptionalCurrentUser,
     db: DbSession,
-) -> ServiceRead:
+) -> ServiceRead | PublicService:
     return ServiceCatalogue(db).get(business_id, service_id, current_user)
 
 

@@ -90,21 +90,37 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/businesses/{business_id}/staff` | ✅ OWNER | Add registered user as staff (201) or reactivate (200) |
-| GET | `/businesses/{business_id}/staff` | Optional | List business staff (pagination, status/service filters) |
+| GET | `/businesses/{business_id}/staff` | Optional | List staff (public ACTIVE-only; members keep richer view) |
 | GET | `/businesses/{business_id}/staff/{staff_id}` | ✅ MEMBER | Staff detail (contact fields are owner-only) |
 | PATCH | `/businesses/{business_id}/staff/{staff_id}` | ✅ OWNER | Update display name, phone, or status |
 | PATCH | `/businesses/{business_id}/staff/{staff_id}/status` | ✅ OWNER | Activate or deactivate the staff profile |
+
+> **Public barber notes**
+> - Anonymous callers and non-members see only ACTIVE staff of an ACTIVE
+>   business, exposing only `id` and `display_name`.
+> - `service_id` filters to active staff assigned to an ACTIVE service of the
+>   same business. Inactive or cross-business service ids return an empty list.
+> - Active owners and staff retain the richer member view.
 
 ### Services (`/api/v1`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/businesses/{business_id}/services` | ✅ OWNER | Create a service in the catalogue |
-| GET | `/businesses/{business_id}/services` | Optional | List services (public sees ACTIVE only while business is ACTIVE) |
-| GET | `/businesses/{business_id}/services/{service_id}` | Optional | Read one service with catalogue visibility rules |
+| GET | `/businesses/{business_id}/services` | Optional | List services (public ACTIVE-only; `q`, `limit`, `offset`) |
+| GET | `/businesses/{business_id}/services/{service_id}` | Optional | Read one service with public/member visibility rules |
 | PATCH | `/businesses/{business_id}/services/{service_id}` | ✅ OWNER | Partially update a service or change status |
 | GET | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ MEMBER | List assigned services with current status |
 | PUT | `/businesses/{business_id}/staff/{staff_id}/services` | ✅ OWNER | Atomically replace assigned services |
+
+> **Public catalogue notes**
+> - Public reads expose only ACTIVE services of an ACTIVE business, with
+>   `id`, `name`, `description`, `duration_minutes`, `buffer_minutes`,
+>   `price_amount`, and `currency`.
+> - Owners keep the full service view, including all statuses while the
+>   business is paused or suspended.
+> - Public lists default to 20 items (max 100) and support case-insensitive
+>   `q` search on service names.
 
 > **Service notes**
 > - Services are never hard-deleted; deactivate with `status=inactive` to
@@ -252,6 +268,7 @@ backend/
     ├── test_businesses.py
     ├── test_business_staff_management.py
     ├── test_public_businesses.py
+    ├── test_public_catalogue.py
     ├── test_schedules.py
     ├── test_services.py
     └── test_staff.py

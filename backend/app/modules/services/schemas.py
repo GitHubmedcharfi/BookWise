@@ -168,3 +168,64 @@ class ServiceListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class PublicService(BaseModel):
+    """Public service representation visible to visitors and non-members."""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                    "name": "Signature Haircut",
+                    "description": "Consultation, wash, cut, and finish.",
+                    "duration_minutes": 45,
+                    "buffer_minutes": 10,
+                    "price_amount": "19.99",
+                    "currency": "TND",
+                }
+            ]
+        },
+    )
+
+    id: uuid.UUID
+    name: str
+    description: str | None
+    duration_minutes: int
+    buffer_minutes: int
+    price_amount: Decimal
+    currency: str
+
+
+class PublicServiceListResponse(BaseModel):
+    """Paginated public service catalogue."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                            "name": "Signature Haircut",
+                            "description": "Consultation, wash, cut, and finish.",
+                            "duration_minutes": 45,
+                            "buffer_minutes": 10,
+                            "price_amount": "19.99",
+                            "currency": "TND",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
+    items: list[PublicService]
+    total: int
+    limit: int
+    offset: int

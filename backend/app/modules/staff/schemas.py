@@ -356,6 +356,51 @@ class PublicStaffListItem(BaseModel):
     service_ids: list[uuid.UUID]
 
 
+class PublicStaff(BaseModel):
+    """Minimal public barber profile visible to visitors."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+                    "display_name": "Ali Barber",
+                }
+            ]
+        }
+    )
+
+    id: uuid.UUID
+    display_name: str
+
+
+class PublicStaffListResponse(BaseModel):
+    """Paginated public barber list."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+                            "display_name": "Ali Barber",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 50,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
+    items: list[PublicStaff]
+    total: int
+    limit: int
+    offset: int
+
+
 class StaffMemberDetail(PublicStaffListItem):
     """Staff-member view of a colleague's profile (no contact PII)."""
 

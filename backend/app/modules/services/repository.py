@@ -47,19 +47,19 @@ class ServiceRepository:
         business_id: uuid.UUID,
         *,
         statuses: tuple[ServiceStatus, ...],
+        query: str | None = None,
         limit: int,
         offset: int,
     ) -> list[Service]:
+        statement = select(Service).where(
+            Service.business_id == business_id,
+            Service.status.in_([status.value for status in statuses]),
+        )
+        if query:
+            statement = statement.where(Service.name.ilike(f"%{query}%"))
         return list(
             self.db.scalars(
-                select(Service)
-                .where(
-                    Service.business_id == business_id,
-                    Service.status.in_([status.value for status in statuses]),
-                )
-                .order_by(Service.name.asc(), Service.id.asc())
-                .limit(limit)
-                .offset(offset)
+                statement.order_by(Service.name.asc(), Service.id.asc()).limit(limit).offset(offset)
             )
         )
 
@@ -68,16 +68,15 @@ class ServiceRepository:
         business_id: uuid.UUID,
         *,
         statuses: tuple[ServiceStatus, ...],
+        query: str | None = None,
     ) -> int:
-        return (
-            self.db.scalar(
-                select(func.count(Service.id)).where(
-                    Service.business_id == business_id,
-                    Service.status.in_([status.value for status in statuses]),
-                )
-            )
-            or 0
+        statement = select(func.count(Service.id)).where(
+            Service.business_id == business_id,
+            Service.status.in_([status.value for status in statuses]),
         )
+        if query:
+            statement = statement.where(Service.name.ilike(f"%{query}%"))
+        return self.db.scalar(statement) or 0
 
     def active_name_exists(
         self,

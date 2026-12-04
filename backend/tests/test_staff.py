@@ -203,9 +203,7 @@ def test_add_staff_with_service_ids_and_atomic_failure(
     assert data["display_name"] == "Pro Stylist"
     assert set(data["service_ids"]) == {str(svc1.id), str(svc2.id)}
     assert len(data["service_ids"]) == 2
-    assert (
-        db.query(StaffService).filter_by(staff_id=uuid.UUID(data["id"])).count() == 2
-    )
+    assert db.query(StaffService).filter_by(staff_id=uuid.UUID(data["id"])).count() == 2
     assert other_user.id == uuid.UUID(data["user_id"])
 
 
@@ -302,9 +300,7 @@ def test_owner_adds_self_as_staff(
     assert data["user_id"] == str(owner.id)
 
     memberships = (
-        db.query(BusinessMember)
-        .filter_by(business_id=uuid.UUID(biz_id), user_id=owner.id)
-        .all()
+        db.query(BusinessMember).filter_by(business_id=uuid.UUID(biz_id), user_id=owner.id).all()
     )
     assert len(memberships) == 1
     assert memberships[0].role == MemberRole.OWNER.value
@@ -420,9 +416,7 @@ def test_add_staff_authorization(
 
     assert biz_a != biz_b
     assert (
-        db.query(StaffProfile)
-        .filter_by(business_id=uuid.UUID(biz_b), user_id=candidate.id)
-        .count()
+        db.query(StaffProfile).filter_by(business_id=uuid.UUID(biz_b), user_id=candidate.id).count()
         == 0
     )
 
@@ -553,9 +547,7 @@ def test_patch_staff_profile(
     )
     assert deact_owner_staff.status_code == 200
     owner_membership = (
-        db.query(BusinessMember)
-        .filter_by(business_id=uuid.UUID(biz_id), user_id=owner.id)
-        .one()
+        db.query(BusinessMember).filter_by(business_id=uuid.UUID(biz_id), user_id=owner.id).one()
     )
     assert owner_membership.role == MemberRole.OWNER.value
     assert owner_membership.status == MemberStatus.ACTIVE.value
@@ -902,8 +894,9 @@ def test_public_list_hides_pii_and_inactive_records(
     assert len(body["items"]) == 1
 
     item = body["items"][0]
+    assert set(item) == {"id", "display_name"}
     assert item["display_name"] == "Alice"
-    assert item["service_ids"] == [str(svc_active.id)]
+    assert "service_ids" not in item
     assert "email" not in item
     assert "user_id" not in item
     assert "status" not in item
@@ -1056,9 +1049,7 @@ def test_list_staff_field_visibility_by_role(
     login: Callable[..., dict[str, Any]],
 ) -> None:
     _, owner_headers = _create_user_with_token(make_user, login, "owner@example.com")
-    staff_user, staff_headers = _create_user_with_token(
-        make_user, login, "staff@example.com"
-    )
+    staff_user, staff_headers = _create_user_with_token(make_user, login, "staff@example.com")
     _, outsider_headers = _create_user_with_token(make_user, login, "outsider@example.com")
     biz_id = _create_business(client, owner_headers)
 
@@ -1068,17 +1059,17 @@ def test_list_staff_field_visibility_by_role(
         headers=owner_headers,
     )
 
-    owner_item = client.get(
-        f"/api/v1/businesses/{biz_id}/staff", headers=owner_headers
-    ).json()["items"][0]
+    owner_item = client.get(f"/api/v1/businesses/{biz_id}/staff", headers=owner_headers).json()[
+        "items"
+    ][0]
     assert owner_item["email"] == "staff@example.com"
     assert owner_item["user_id"] == str(staff_user.id)
     assert owner_item["role"] == "STAFF"
     assert owner_item["status"] == "ACTIVE"
 
-    staff_item = client.get(
-        f"/api/v1/businesses/{biz_id}/staff", headers=staff_headers
-    ).json()["items"][0]
+    staff_item = client.get(f"/api/v1/businesses/{biz_id}/staff", headers=staff_headers).json()[
+        "items"
+    ][0]
     assert staff_item["status"] == "ACTIVE"
     assert "email" not in staff_item
     assert "user_id" not in staff_item
@@ -1094,7 +1085,7 @@ def test_list_staff_field_visibility_by_role(
 
 
 # ---------------------------------------------------------------------------
-# 18. SUSPENDED -> 404 anonymous / 200 members; PAUSED stays visible
+# 18. PAUSED/SUSPENDED -> 404 anonymous/non-members; members retain access
 # ---------------------------------------------------------------------------
 
 
@@ -1115,14 +1106,31 @@ def test_list_staff_business_status_visibility(
         headers=owner_headers,
     )
 
-    # PAUSED business stays visible publicly
+    # PAUSED business is hidden from public/non-members; members retain access.
     pause_resp = client.patch(
         f"/api/v1/businesses/{biz_id}",
         json={"status": "PAUSED"},
         headers=owner_headers,
     )
     assert pause_resp.status_code == 200
-    assert client.get(f"/api/v1/businesses/{biz_id}/staff").status_code == 200
+
+    paused_anon = client.get(f"/api/v1/businesses/{biz_id}/staff")
+    assert paused_anon.status_code == 404
+    assert paused_anon.json()["error"]["code"] == "BUSINESS_NOT_FOUND"
+
+    paused_outsider = client.get(
+        f"/api/v1/businesses/{biz_id}/staff",
+        headers=outsider_headers,
+    )
+    assert paused_outsider.status_code == 404
+    assert paused_outsider.json()["error"]["code"] == "BUSINESS_NOT_FOUND"
+
+    assert (
+        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=owner_headers).status_code == 200
+    )
+    assert (
+        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=staff_headers).status_code == 200
+    )
 
     # SUSPENDED business: 404 for anonymous and non-members, 200 for its members
     biz = db.get(Business, uuid.UUID(biz_id))
@@ -1139,12 +1147,10 @@ def test_list_staff_business_status_visibility(
     assert outsider.json()["error"]["code"] == "BUSINESS_NOT_FOUND"
 
     assert (
-        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=owner_headers).status_code
-        == 200
+        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=owner_headers).status_code == 200
     )
     assert (
-        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=staff_headers).status_code
-        == 200
+        client.get(f"/api/v1/businesses/{biz_id}/staff", headers=staff_headers).status_code == 200
     )
 
     # Unknown business -> 404

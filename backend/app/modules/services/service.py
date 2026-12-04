@@ -12,6 +12,8 @@ from app.db.models.business import BusinessStatus, MemberRole
 from app.db.models.service import ServiceStatus
 from app.modules.services.repository import ServiceRepository
 from app.modules.services.schemas import (
+    PublicService,
+    PublicServiceListResponse,
     ServiceCreate,
     ServiceListResponse,
     ServiceRead,
@@ -36,6 +38,18 @@ def _to_read(service: Service) -> ServiceRead:
         status=ServiceStatus(service.status),
         created_at=service.created_at,
         updated_at=service.updated_at,
+    )
+
+
+def _to_public(service: Service) -> PublicService:
+    return PublicService(
+        id=service.id,
+        name=service.name,
+        description=service.description,
+        duration_minutes=service.duration_minutes,
+        buffer_minutes=service.buffer_minutes,
+        price_amount=service.price_amount,
+        currency=service.currency,
     )
 
 
@@ -81,14 +95,19 @@ class ServiceCatalogue:
         caller: User | None,
         *,
         status_filter: str | None,
+        query: str | None,
         limit: int,
         offset: int,
-    ) -> ServiceListResponse:
+    ) -> ServiceListResponse | PublicServiceListResponse:
         business, membership = self._resolve_visibility(business_id, caller)
         is_owner = membership is not None and membership.role == MemberRole.OWNER.value
 
         if not is_owner and business.status != BusinessStatus.ACTIVE.value:
             raise AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
+
+        normalized_query = query.strip() if query is not None else None
+        if not normalized_query:
+            normalized_query = None
 
         if is_owner:
             parsed_status = self._parse_status_filter(status_filter)
@@ -99,12 +118,24 @@ class ServiceCatalogue:
         items = self.repository.list_for_business(
             business.id,
             statuses=statuses,
+            query=normalized_query,
             limit=limit,
             offset=offset,
         )
-        total = self.repository.count_for_business(business.id, statuses=statuses)
-        return ServiceListResponse(
-            items=[_to_read(service) for service in items],
+        total = self.repository.count_for_business(
+            business.id,
+            statuses=statuses,
+            query=normalized_query,
+        )
+        if is_owner:
+            return ServiceListResponse(
+                items=[_to_read(service) for service in items],
+                total=total,
+                limit=limit,
+                offset=offset,
+            )
+        return PublicServiceListResponse(
+            items=[_to_public(service) for service in items],
             total=total,
             limit=limit,
             offset=offset,
@@ -115,7 +146,7 @@ class ServiceCatalogue:
         business_id: uuid.UUID,
         service_id: uuid.UUID,
         caller: User | None,
-    ) -> ServiceRead:
+    ) -> ServiceRead | PublicService:
         business, membership = self._resolve_visibility(business_id, caller)
         is_owner = membership is not None and membership.role == MemberRole.OWNER.value
 
@@ -129,7 +160,7 @@ class ServiceCatalogue:
         if not is_owner and service.status != ServiceStatus.ACTIVE.value:
             raise AppError(404, "SERVICE_NOT_FOUND", "Service not found.")
 
-        return _to_read(service)
+        return _to_read(service) if is_owner else _to_public(service)
 
     def update(
         self,
