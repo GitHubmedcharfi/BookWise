@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.modules.availability.router import router as availability_router
 from app.modules.businesses.router import business_hours_router
 from app.modules.businesses.router import router as businesses_router
 from app.modules.services.router import router as services_router
@@ -19,3 +20,4 @@ api_router.include_router(services_router)
 api_router.include_router(staff_router)
 api_router.include_router(staff_services_router)
 api_router.include_router(staff_schedule_router)
+api_router.include_router(availability_router)

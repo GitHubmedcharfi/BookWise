@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # Business defaults
     default_currency: str = "TND"
 
+    # Availability defaults
+    slot_granularity_minutes: int = 15
+    max_booking_horizon_days: int = 60
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -34,6 +34,13 @@ OPENAPI_TAGS = [
         ),
     },
     {
+        "name": "Availability",
+        "description": (
+            "Public advisory slot search. Slots are not held or reserved; "
+            "bookings are out of scope."
+        ),
+    },
+    {
         "name": "Health",
         "description": "Service liveness checks.",
     },
