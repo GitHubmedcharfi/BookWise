@@ -152,15 +152,17 @@ def test_list_my_businesses_includes_inactive_membership(
     assert item["my_role"] == "STAFF"
     assert item["membership_status"] == "INACTIVE"
 
-    private_detail = client.get(
+    public_detail = client.get(
         f"/api/v1/businesses/{business['id']}",
         headers=staff_headers,
     )
-    assert private_detail.status_code == 403
-    assert private_detail.json()["error"]["code"] == "NOT_A_BUSINESS_MEMBER"
+    assert public_detail.status_code == 200, public_detail.text
+    assert public_detail.json()["name"] == business["name"]
+    assert "status" not in public_detail.json()
+    assert "my_role" not in public_detail.json()
 
 
-def test_unrelated_user_cannot_read_private_business_detail(
+def test_unrelated_user_gets_public_business_detail(
     client: TestClient,
     make_user: Callable[..., Any],
     login: Callable[..., dict[str, Any]],
@@ -173,11 +175,20 @@ def test_unrelated_user_cannot_read_private_business_detail(
         f"/api/v1/businesses/{business['id']}",
         headers=outsider_headers,
     )
-    assert response.status_code == 403
-    assert response.json()["error"]["code"] == "NOT_A_BUSINESS_MEMBER"
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {
+        "id",
+        "name",
+        "description",
+        "address",
+        "phone",
+        "timezone",
+        "currency",
+    }
 
     unauthenticated = client.get(f"/api/v1/businesses/{business['id']}")
-    assert unauthenticated.status_code == 401
+    assert unauthenticated.status_code == 200, unauthenticated.text
+    assert unauthenticated.json() == response.json()
 
 
 def test_business_status_endpoint_owner_controls_lifecycle(

@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -40,6 +41,7 @@ class Business(Base):
             "status IN ('ACTIVE', 'PAUSED', 'SUSPENDED')",
             name="status_valid",
         ),
+        Index("ix_businesses_status_name", "status", "name"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

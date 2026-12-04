@@ -4,11 +4,11 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Business, BusinessHours, BusinessMember, ScheduleException
-from app.db.models.business import MemberStatus
+from app.db.models.business import BusinessStatus, MemberStatus
 
 
 class BusinessRepository:
@@ -47,6 +47,39 @@ class BusinessRepository:
             .limit(limit)
         ).all()
         return [(business, member) for business, member in rows]
+
+    def list_public(
+        self,
+        *,
+        query: str | None,
+        limit: int,
+        offset: int,
+    ) -> list[Business]:
+        statement = self._apply_public_filters(select(Business), query)
+        return list(
+            self.db.scalars(
+                statement.order_by(Business.name.asc(), Business.id.asc())
+                .limit(limit)
+                .offset(offset)
+            )
+        )
+
+    def count_public(self, *, query: str | None) -> int:
+        statement = self._apply_public_filters(select(func.count(Business.id)), query)
+        return self.db.scalar(statement) or 0
+
+    @staticmethod
+    def _apply_public_filters(statement, query: str | None):
+        statement = statement.where(Business.status == BusinessStatus.ACTIVE.value)
+        if query:
+            pattern = f"%{query}%"
+            statement = statement.where(
+                or_(
+                    Business.name.ilike(pattern),
+                    Business.address.ilike(pattern),
+                )
+            )
+        return statement
 
     def add_business(self, business: Business) -> None:
         self.db.add(business)

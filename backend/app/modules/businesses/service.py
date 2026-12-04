@@ -29,6 +29,8 @@ from app.modules.businesses.schemas import (
     BusinessStatusUpdate,
     BusinessUpdate,
     MyBusinessListResponse,
+    PublicBusiness,
+    PublicBusinessListResponse,
 )
 from app.modules.schedules.conflicts import find_conflicting_bookings
 from app.modules.schedules.timestamps import (
@@ -61,6 +63,18 @@ def _to_read(
         updated_at=business.updated_at,
         my_role=role,
         membership_status=membership_status,
+    )
+
+
+def _to_public(business: Business) -> PublicBusiness:
+    return PublicBusiness(
+        id=business.id,
+        name=business.name,
+        description=business.description,
+        address=business.address,
+        phone=business.phone,
+        timezone=business.timezone,
+        currency=business.currency,
     )
 
 
@@ -139,6 +153,57 @@ class BusinessService:
     def get(self, business: Business, membership: BusinessMember) -> BusinessRead:
         """Return business details for an active member."""
         return _to_read(business, membership.role, membership.status)
+
+    def get_visible(
+        self,
+        business_id: uuid.UUID,
+        caller: User | None,
+    ) -> BusinessRead | PublicBusiness:
+        """Return the member view to members, otherwise the public profile.
+
+        Non-members (including anonymous callers) can only see ACTIVE
+        businesses. Non-ACTIVE businesses are indistinguishable from missing
+        businesses to preserve tenant privacy.
+        """
+        business = self.repository.get_by_id(business_id)
+        if business is None:
+            raise AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
+
+        membership = (
+            self.repository.get_membership(business.id, caller.id) if caller is not None else None
+        )
+        if membership is not None:
+            return _to_read(business, membership.role, membership.status)
+
+        if business.status != BusinessStatus.ACTIVE.value:
+            raise AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
+
+        return _to_public(business)
+
+    def list_public(
+        self,
+        *,
+        query: str | None,
+        limit: int,
+        offset: int,
+    ) -> PublicBusinessListResponse:
+        """List ACTIVE businesses with optional case-insensitive search."""
+        normalized_query = query.strip() if query is not None else None
+        if not normalized_query:
+            normalized_query = None
+
+        rows = self.repository.list_public(
+            query=normalized_query,
+            limit=limit,
+            offset=offset,
+        )
+        total = self.repository.count_public(query=normalized_query)
+        return PublicBusinessListResponse(
+            items=[_to_public(business) for business in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     def update(
         self,

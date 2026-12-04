@@ -162,7 +162,27 @@ class BusinessUpdate(BaseModel):
 class BusinessRead(BaseModel):
     """Business representation returned by business management endpoints."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+                    "name": "Fade Factory",
+                    "description": "Modern barbershop in downtown Tunis.",
+                    "address": "12 Avenue Habib Bourguiba, Tunis",
+                    "phone": "+216 71 000 000",
+                    "timezone": "Africa/Tunis",
+                    "currency": "TND",
+                    "status": "ACTIVE",
+                    "created_at": "2026-12-04T09:00:00Z",
+                    "updated_at": "2026-12-04T09:00:00Z",
+                    "my_role": "OWNER",
+                    "membership_status": "ACTIVE",
+                }
+            ]
+        },
+    )
 
     id: uuid.UUID
     name: str
@@ -176,6 +196,67 @@ class BusinessRead(BaseModel):
     updated_at: datetime
     my_role: str
     membership_status: str
+
+
+class PublicBusiness(BaseModel):
+    """Public business profile visible to visitors and non-members."""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+                    "name": "Fade Factory",
+                    "description": "Modern barbershop in downtown Tunis.",
+                    "address": "12 Avenue Habib Bourguiba, Tunis",
+                    "phone": "+216 71 000 000",
+                    "timezone": "Africa/Tunis",
+                    "currency": "TND",
+                }
+            ]
+        },
+    )
+
+    id: uuid.UUID
+    name: str
+    description: str | None
+    address: str | None
+    phone: str | None
+    timezone: str
+    currency: str
+
+
+class PublicBusinessListResponse(BaseModel):
+    """Paginated public business list."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+                            "name": "Fade Factory",
+                            "description": "Modern barbershop in downtown Tunis.",
+                            "address": "12 Avenue Habib Bourguiba, Tunis",
+                            "phone": "+216 71 000 000",
+                            "timezone": "Africa/Tunis",
+                            "currency": "TND",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
+    items: list[PublicBusiness]
+    total: int
+    limit: int
+    offset: int
 
 
 class BusinessListItem(BusinessRead):

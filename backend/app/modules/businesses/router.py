@@ -11,7 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, OptionalCurrentUser
 from app.db.models.business import MemberRole
 from app.db.session import get_db
 from app.modules.businesses.dependencies import BusinessContext, require_business_access
@@ -25,6 +25,8 @@ from app.modules.businesses.schemas import (
     BusinessStatusUpdate,
     BusinessUpdate,
     MyBusinessListResponse,
+    PublicBusiness,
+    PublicBusinessListResponse,
 )
 from app.modules.businesses.service import BusinessService
 from app.modules.staff.schemas import ScheduleExceptionListResponse, ScheduleExceptionRead
@@ -79,21 +81,52 @@ def create_business(
 
 
 @router.get(
-    "/businesses/{business_id}",
-    response_model=BusinessRead,
-    summary="Get business details",
+    "/businesses",
+    response_model=PublicBusinessListResponse,
+    summary="Browse public businesses",
     description=(
-        "Return the full business profile to an active OWNER or STAFF member. "
-        "Non-members cannot read private business information."
+        "List ACTIVE businesses visible to visitors. The optional q parameter "
+        "matches business name or address case-insensitively. Results are "
+        "ordered by name and then id for a stable order. No authentication is "
+        "required."
     ),
     responses={
-        401: {"description": "Not authenticated"},
-        403: {"description": "NOT_A_BUSINESS_MEMBER"},
+        422: {"description": "validation_error"},
+    },
+)
+def list_public_businesses(
+    db: DbSession,
+    q: Annotated[
+        str | None,
+        Query(description="Case-insensitive match on business name or address."),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PublicBusinessListResponse:
+    return BusinessService(db).list_public(query=q, limit=limit, offset=offset)
+
+
+@router.get(
+    "/businesses/{business_id}",
+    response_model=BusinessRead | PublicBusiness,
+    summary="Get a business profile",
+    description=(
+        "Return the full member view to an ACTIVE OWNER or STAFF member. "
+        "Anonymous callers and non-members receive the public profile for "
+        "ACTIVE businesses. Non-ACTIVE businesses return the same 404 as a "
+        "nonexistent business."
+    ),
+    responses={
+        401: {"description": "invalid_token | token_expired"},
         404: {"description": "BUSINESS_NOT_FOUND"},
     },
 )
-def get_business(ctx: MemberReadAccess, db: DbSession) -> BusinessRead:
-    return BusinessService(db).get(ctx.business, ctx.membership)
+def get_business(
+    business_id: Annotated[uuid.UUID, Path(description="Business UUID")],
+    current_user: OptionalCurrentUser,
+    db: DbSession,
+) -> BusinessRead | PublicBusiness:
+    return BusinessService(db).get_visible(business_id, current_user)
 
 
 @router.patch(

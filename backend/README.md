@@ -69,10 +69,21 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/businesses` | ✅ | Create a business; caller becomes OWNER |
-| GET | `/businesses/{business_id}` | ✅ MEMBER | Read business details (members only) |
+| GET | `/businesses` | Public | Browse ACTIVE businesses (`q`, `limit`, `offset`) |
+| GET | `/businesses/{business_id}` | Optional | Public profile; member view for owners/staff |
 | PATCH | `/businesses/{business_id}` | ✅ OWNER | Partial update of business profile |
 | PATCH | `/businesses/{business_id}/status` | ✅ OWNER | Activate or pause the business |
 | GET | `/me/businesses` | ✅ | List associated businesses with role and membership status |
+
+> **Public business notes**
+> - Public results expose only `id`, `name`, `description`, `address`, `phone`,
+>   `timezone`, and `currency`.
+> - Search `q` matches name or address case-insensitively. Results are ordered
+>   by name then id.
+> - Paused and suspended businesses are hidden from the public list and return
+>   the same `404 BUSINESS_NOT_FOUND` as a nonexistent id.
+> - Active owners and staff still receive the richer member view, including
+>   for paused or suspended businesses.
 
 ### Staff (`/api/v1`)
 
@@ -192,7 +203,8 @@ backend/
 │       ├── 20261201_0004_create_services_staff_bookings.py
 │       ├── 20261203_0005_create_schedules.py
 │       ├── 20261203_0006_service_catalogue.py
-│       └── 20261204_0007_schedule_exception_constraints.py
+│       ├── 20261204_0007_schedule_exception_constraints.py
+│       └── 20261204_0008_public_business_listing.py
 ├── app/
 │   ├── api/v1/router.py
 │   ├── core/
@@ -239,6 +251,7 @@ backend/
     ├── test_auth_*.py
     ├── test_businesses.py
     ├── test_business_staff_management.py
+    ├── test_public_businesses.py
     ├── test_schedules.py
     ├── test_services.py
     └── test_staff.py
