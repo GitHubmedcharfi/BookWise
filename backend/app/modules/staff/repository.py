@@ -2,11 +2,13 @@
 
 import uuid
 from collections.abc import Iterable
+from datetime import datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    BusinessHours,
     BusinessMember,
     ScheduleException,
     StaffProfile,
@@ -100,6 +102,36 @@ class StaffRepository:
                 select(ScheduleException)
                 .where(ScheduleException.staff_id == staff_id)
                 .order_by(ScheduleException.starts_at, ScheduleException.id)
+            )
+        )
+
+    def find_exact_exception(
+        self,
+        business_id: uuid.UUID,
+        staff_id: uuid.UUID,
+        exception_type: str,
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        exclude_id: uuid.UUID | None = None,
+    ) -> ScheduleException | None:
+        statement = select(ScheduleException).where(
+            ScheduleException.business_id == business_id,
+            ScheduleException.staff_id == staff_id,
+            ScheduleException.exception_type == exception_type,
+            ScheduleException.starts_at == starts_at,
+            ScheduleException.ends_at == ends_at,
+        )
+        if exclude_id is not None:
+            statement = statement.where(ScheduleException.id != exclude_id)
+        return self.db.scalar(statement.limit(1))
+
+    def list_business_hours(self, business_id: uuid.UUID) -> list[BusinessHours]:
+        return list(
+            self.db.scalars(
+                select(BusinessHours)
+                .where(BusinessHours.business_id == business_id)
+                .order_by(BusinessHours.weekday, BusinessHours.opens_at)
             )
         )
 

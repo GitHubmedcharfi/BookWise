@@ -632,6 +632,19 @@ def test_staff_working_hours_validation_and_read(
     _add_staff(client, owner_headers, business["id"], "staff@example.com")
     peer = _add_staff(client, owner_headers, business["id"], "peer@example.com")
 
+    business_hours = client.put(
+        f"/api/v1/businesses/{business['id']}/hours",
+        json={
+            "hours": [
+                {"weekday": 0, "opens_at": "09:00", "closes_at": "18:00"},
+                {"weekday": 1, "opens_at": "09:00", "closes_at": "18:00"},
+                {"weekday": 2, "opens_at": "09:00", "closes_at": "18:00"},
+            ]
+        },
+        headers=owner_headers,
+    )
+    assert business_hours.status_code == 200, business_hours.text
+
     payload = {
         "hours": [
             {"weekday": 0, "starts_at": "09:00", "ends_at": "13:00"},
@@ -697,14 +710,14 @@ def test_schedule_exceptions_crud_and_validation(
         json={
             "starts_at": "2026-12-20T00:00:00Z",
             "ends_at": "2026-12-27T00:00:00Z",
-            "type": "VACATION",
+            "type": "LEAVE",
             "reason": "Annual leave",
         },
         headers=owner_headers,
     )
     assert created.status_code == 201, created.text
     body = created.json()
-    assert body["type"] == "VACATION"
+    assert body["type"] == "LEAVE"
     assert body["reason"] == "Annual leave"
     exception_id = body["id"]
 
@@ -718,11 +731,11 @@ def test_schedule_exceptions_crud_and_validation(
     updated = client.patch(
         f"/api/v1/businesses/{business['id']}/staff/{staff['id']}"
         f"/schedule-exceptions/{exception_id}",
-        json={"type": "PERSONAL", "reason": "Family matters"},
+        json={"type": "BREAK", "reason": "Family matters"},
         headers=owner_headers,
     )
     assert updated.status_code == 200, updated.text
-    assert updated.json()["type"] == "PERSONAL"
+    assert updated.json()["type"] == "BREAK"
     assert updated.json()["reason"] == "Family matters"
 
     invalid_patch = client.patch(

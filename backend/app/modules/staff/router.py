@@ -345,8 +345,8 @@ def replace_working_hours(
     response_model=ScheduleExceptionListResponse,
     summary="List staff schedule exceptions",
     description=(
-        "Return dated exceptions such as vacation, sick leave, personal time "
-        "off, or temporary unavailability."
+        "Return dated staff exceptions (BREAK, LEAVE, or UNAVAILABLE). "
+        "Business-wide CLOSURE rows are excluded."
     ),
     responses={
         401: {"description": "Not authenticated"},
@@ -371,8 +371,10 @@ def list_schedule_exceptions(
     status_code=status.HTTP_201_CREATED,
     summary="Create a staff schedule exception",
     description=(
-        "Create a dated unavailability window. starts_at must be earlier than "
-        "ends_at; naive timestamps are interpreted as UTC."
+        "Create a dated staff exception (BREAK, LEAVE, or UNAVAILABLE). "
+        "starts_at must be earlier than ends_at; datetimes must include a "
+        "timezone offset. Date-only values are interpreted in the business "
+        "timezone. CLOSURE is rejected because it is business-wide."
     ),
     responses={
         401: {"description": "Not authenticated"},
@@ -382,6 +384,7 @@ def list_schedule_exceptions(
             )
         },
         404: {"description": "BUSINESS_NOT_FOUND | STAFF_NOT_FOUND"},
+        409: {"description": "SCHEDULE_EXCEPTION_EXISTS | BOOKING_CONFLICTS"},
         422: {"description": "validation_error | STAFF_INACTIVE"},
     },
 )
@@ -403,8 +406,8 @@ def create_schedule_exception(
     response_model=ScheduleExceptionRead,
     summary="Update a staff schedule exception",
     description=(
-        "Partially update an exception's timestamps, type, or reason. The "
-        "merged range must remain valid."
+        "Partially update a staff exception's timestamps, type, or reason. "
+        "The merged range must remain valid and CLOSURE cannot target staff."
     ),
     responses={
         401: {"description": "Not authenticated"},
@@ -416,6 +419,7 @@ def create_schedule_exception(
         404: {
             "description": ("BUSINESS_NOT_FOUND | STAFF_NOT_FOUND | SCHEDULE_EXCEPTION_NOT_FOUND")
         },
+        409: {"description": "SCHEDULE_EXCEPTION_EXISTS | BOOKING_CONFLICTS"},
         422: {"description": "validation_error | INVALID_TIME_RANGE"},
     },
 )

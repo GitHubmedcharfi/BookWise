@@ -4,9 +4,11 @@ All business logic lives in BusinessService; this file only wires HTTP
 verbs to service calls and declares the OpenAPI metadata.
 """
 
+import uuid
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
@@ -18,11 +20,14 @@ from app.modules.businesses.schemas import (
     BusinessHoursRead,
     BusinessHoursUpdate,
     BusinessRead,
+    BusinessScheduleExceptionCreate,
+    BusinessScheduleExceptionUpdate,
     BusinessStatusUpdate,
     BusinessUpdate,
     MyBusinessListResponse,
 )
 from app.modules.businesses.service import BusinessService
+from app.modules.staff.schemas import ScheduleExceptionListResponse, ScheduleExceptionRead
 
 router = APIRouter(tags=["Businesses"])
 business_hours_router = APIRouter(tags=["Schedules"])
@@ -224,3 +229,129 @@ def replace_business_hours(
     db: DbSession,
 ) -> BusinessHoursRead:
     return BusinessService(db).replace_hours(ctx.business, payload)
+
+
+@business_hours_router.get(
+    "/businesses/{business_id}/schedule-exceptions",
+    response_model=ScheduleExceptionListResponse,
+    summary="List business-wide schedule exceptions",
+    description=(
+        "Return business-wide closures (staff_id is null). Owners and staff "
+        "members may read. Optional from/to dates are interpreted in the "
+        "business timezone; the filtered range is bounded to 366 days."
+    ),
+    responses={
+        401: {"description": "Not authenticated"},
+        403: {"description": "NOT_A_BUSINESS_MEMBER"},
+        404: {"description": "BUSINESS_NOT_FOUND"},
+        422: {"description": "validation_error"},
+    },
+)
+def list_business_schedule_exceptions(
+    ctx: MemberReadAccess,
+    db: DbSession,
+    from_date: Annotated[
+        date | None,
+        Query(alias="from", description="Inclusive local start date (YYYY-MM-DD)."),
+    ] = None,
+    to_date: Annotated[
+        date | None,
+        Query(alias="to", description="Inclusive local end date (YYYY-MM-DD)."),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ScheduleExceptionListResponse:
+    return BusinessService(db).list_schedule_exceptions(
+        ctx.business,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@business_hours_router.post(
+    "/businesses/{business_id}/schedule-exceptions",
+    response_model=ScheduleExceptionRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a business-wide closure",
+    description=(
+        "Create a dated business-wide closure (type CLOSURE, staff_id null). "
+        "Only an active OWNER may write. Date-only values are interpreted at "
+        "local midnight in the business timezone."
+    ),
+    responses={
+        401: {"description": "Not authenticated"},
+        403: {
+            "description": (
+                "NOT_A_BUSINESS_MEMBER | INSUFFICIENT_BUSINESS_ROLE | BUSINESS_SUSPENDED"
+            )
+        },
+        404: {"description": "BUSINESS_NOT_FOUND"},
+        409: {"description": "SCHEDULE_EXCEPTION_EXISTS | BOOKING_CONFLICTS"},
+        422: {"description": "validation_error"},
+    },
+)
+def create_business_schedule_exception(
+    payload: BusinessScheduleExceptionCreate,
+    ctx: OwnerAccess,
+    db: DbSession,
+) -> ScheduleExceptionRead:
+    return BusinessService(db).create_schedule_exception(ctx.business, payload)
+
+
+@business_hours_router.patch(
+    "/businesses/{business_id}/schedule-exceptions/{exception_id}",
+    response_model=ScheduleExceptionRead,
+    summary="Update a business-wide closure",
+    description=(
+        "Partially update a business closure's timestamps or reason. The type "
+        "remains CLOSURE and the merged range must stay valid."
+    ),
+    responses={
+        401: {"description": "Not authenticated"},
+        403: {
+            "description": (
+                "NOT_A_BUSINESS_MEMBER | INSUFFICIENT_BUSINESS_ROLE | BUSINESS_SUSPENDED"
+            )
+        },
+        404: {"description": "BUSINESS_NOT_FOUND | SCHEDULE_EXCEPTION_NOT_FOUND"},
+        409: {"description": "SCHEDULE_EXCEPTION_EXISTS | BOOKING_CONFLICTS"},
+        422: {"description": "validation_error | INVALID_TIME_RANGE"},
+    },
+)
+def update_business_schedule_exception(
+    exception_id: Annotated[uuid.UUID, Path(description="Schedule exception UUID")],
+    payload: BusinessScheduleExceptionUpdate,
+    ctx: OwnerAccess,
+    db: DbSession,
+) -> ScheduleExceptionRead:
+    return BusinessService(db).update_schedule_exception(
+        ctx.business,
+        exception_id,
+        payload,
+    )
+
+
+@business_hours_router.delete(
+    "/businesses/{business_id}/schedule-exceptions/{exception_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a business-wide closure",
+    description="Remove a dated business-wide closure.",
+    responses={
+        401: {"description": "Not authenticated"},
+        403: {
+            "description": (
+                "NOT_A_BUSINESS_MEMBER | INSUFFICIENT_BUSINESS_ROLE | BUSINESS_SUSPENDED"
+            )
+        },
+        404: {"description": "BUSINESS_NOT_FOUND | SCHEDULE_EXCEPTION_NOT_FOUND"},
+    },
+)
+def delete_business_schedule_exception(
+    exception_id: Annotated[uuid.UUID, Path(description="Schedule exception UUID")],
+    ctx: OwnerAccess,
+    db: DbSession,
+) -> Response:
+    BusinessService(db).delete_schedule_exception(ctx.business, exception_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -1,12 +1,13 @@
-"""Database access for businesses and their weekly opening hours."""
+"""Database access for businesses, opening hours, and business closures."""
 
 import uuid
 from collections.abc import Iterable
+from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Business, BusinessHours, BusinessMember
+from app.db.models import Business, BusinessHours, BusinessMember, ScheduleException
 from app.db.models.business import MemberStatus
 
 
@@ -70,3 +71,95 @@ class BusinessRepository:
         self.db.execute(delete(BusinessHours).where(BusinessHours.business_id == business_id))
         for interval in intervals:
             self.db.add(interval)
+
+    def list_business_exceptions(
+        self,
+        business_id: uuid.UUID,
+        *,
+        range_start: datetime | None = None,
+        range_end: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ScheduleException]:
+        statement = self._business_exception_statement(
+            business_id,
+            range_start=range_start,
+            range_end=range_end,
+        )
+        return list(
+            self.db.scalars(
+                statement.order_by(ScheduleException.starts_at, ScheduleException.id)
+                .limit(limit)
+                .offset(offset)
+            )
+        )
+
+    def count_business_exceptions(
+        self,
+        business_id: uuid.UUID,
+        *,
+        range_start: datetime | None = None,
+        range_end: datetime | None = None,
+    ) -> int:
+        statement = self._business_exception_statement(
+            business_id,
+            range_start=range_start,
+            range_end=range_end,
+        )
+        return self.db.scalar(select(func.count()).select_from(statement.subquery())) or 0
+
+    def get_business_exception(
+        self,
+        business_id: uuid.UUID,
+        exception_id: uuid.UUID,
+    ) -> ScheduleException | None:
+        return self.db.scalar(
+            select(ScheduleException).where(
+                ScheduleException.id == exception_id,
+                ScheduleException.business_id == business_id,
+                ScheduleException.staff_id.is_(None),
+            )
+        )
+
+    def find_exact_business_exception(
+        self,
+        business_id: uuid.UUID,
+        exception_type: str,
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        exclude_id: uuid.UUID | None = None,
+    ) -> ScheduleException | None:
+        statement = select(ScheduleException).where(
+            ScheduleException.business_id == business_id,
+            ScheduleException.staff_id.is_(None),
+            ScheduleException.exception_type == exception_type,
+            ScheduleException.starts_at == starts_at,
+            ScheduleException.ends_at == ends_at,
+        )
+        if exclude_id is not None:
+            statement = statement.where(ScheduleException.id != exclude_id)
+        return self.db.scalar(statement.limit(1))
+
+    def add_exception(self, exception: ScheduleException) -> None:
+        self.db.add(exception)
+
+    def delete_exception(self, exception: ScheduleException) -> None:
+        self.db.delete(exception)
+
+    @staticmethod
+    def _business_exception_statement(
+        business_id: uuid.UUID,
+        *,
+        range_start: datetime | None,
+        range_end: datetime | None,
+    ):
+        statement = select(ScheduleException).where(
+            ScheduleException.business_id == business_id,
+            ScheduleException.staff_id.is_(None),
+        )
+        if range_start is not None:
+            statement = statement.where(ScheduleException.ends_at > range_start)
+        if range_end is not None:
+            statement = statement.where(ScheduleException.starts_at < range_end)
+        return statement

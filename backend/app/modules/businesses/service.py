@@ -1,12 +1,14 @@
 """Business service: business logic and database transactions live here."""
 
 import logging
+import uuid
+from datetime import date, datetime
 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.db.models import BusinessHours, User
+from app.db.models import BusinessHours, ScheduleException, ScheduleExceptionType, User
 from app.db.models.business import (
     Business,
     BusinessMember,
@@ -22,12 +24,23 @@ from app.modules.businesses.schemas import (
     BusinessHoursUpdate,
     BusinessListItem,
     BusinessRead,
+    BusinessScheduleExceptionCreate,
+    BusinessScheduleExceptionUpdate,
     BusinessStatusUpdate,
     BusinessUpdate,
     MyBusinessListResponse,
 )
+from app.modules.schedules.conflicts import find_conflicting_bookings
+from app.modules.schedules.timestamps import (
+    local_date_end_exclusive_utc,
+    local_date_start_utc,
+    resolve_schedule_datetime,
+)
+from app.modules.staff.schemas import ScheduleExceptionListResponse, ScheduleExceptionRead
 
 logger = logging.getLogger(__name__)
+
+_MAX_EXCEPTION_RANGE_DAYS = 366
 
 
 def _to_read(
@@ -218,6 +231,7 @@ class BusinessService:
                 BusinessHoursItem(
                     id=row.id,
                     weekday=row.weekday,
+                    is_closed=row.is_closed,
                     opens_at=row.opens_at,
                     closes_at=row.closes_at,
                 )
@@ -235,6 +249,7 @@ class BusinessService:
             BusinessHours(
                 business_id=business.id,
                 weekday=item.weekday,
+                is_closed=item.is_closed,
                 opens_at=item.opens_at,
                 closes_at=item.closes_at,
             )
@@ -253,3 +268,246 @@ class BusinessService:
             extra={"business_id": str(business.id)},
         )
         return self.get_hours(business)
+
+    def list_schedule_exceptions(
+        self,
+        business: Business,
+        *,
+        from_date: date | None = None,
+        to_date: date | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> ScheduleExceptionListResponse:
+        range_start, range_end = self._resolve_exception_range(
+            business,
+            from_date,
+            to_date,
+        )
+        rows = self.repository.list_business_exceptions(
+            business.id,
+            range_start=range_start,
+            range_end=range_end,
+            limit=limit,
+            offset=offset,
+        )
+        total = self.repository.count_business_exceptions(
+            business.id,
+            range_start=range_start,
+            range_end=range_end,
+        )
+        return ScheduleExceptionListResponse(
+            items=[self._to_exception_read(row) for row in rows],
+            total=total,
+        )
+
+    def create_schedule_exception(
+        self,
+        business: Business,
+        payload: BusinessScheduleExceptionCreate,
+    ) -> ScheduleExceptionRead:
+        starts_at, ends_at = self._resolve_exception_times(
+            business,
+            payload.starts_at,
+            payload.ends_at,
+        )
+        self._validate_exception_range(starts_at, ends_at)
+        self._assert_no_duplicate_exception(
+            business.id,
+            ScheduleExceptionType.CLOSURE.value,
+            starts_at,
+            ends_at,
+        )
+        self._assert_no_booking_conflicts(business.id, None, starts_at, ends_at)
+
+        exception = ScheduleException(
+            business_id=business.id,
+            staff_id=None,
+            starts_at=starts_at,
+            ends_at=ends_at,
+            exception_type=ScheduleExceptionType.CLOSURE.value,
+            reason=payload.reason,
+        )
+        self.repository.add_exception(exception)
+        self.db.commit()
+        self.db.refresh(exception)
+
+        logger.info(
+            "Business schedule closure created",
+            extra={
+                "business_id": str(business.id),
+                "exception_id": str(exception.id),
+            },
+        )
+        return self._to_exception_read(exception)
+
+    def update_schedule_exception(
+        self,
+        business: Business,
+        exception_id: uuid.UUID,
+        payload: BusinessScheduleExceptionUpdate,
+    ) -> ScheduleExceptionRead:
+        exception = self.repository.get_business_exception(business.id, exception_id)
+        if exception is None:
+            raise AppError(
+                404,
+                "SCHEDULE_EXCEPTION_NOT_FOUND",
+                "Schedule exception not found.",
+            )
+
+        present = payload.present_fields()
+        starts_at = exception.starts_at
+        ends_at = exception.ends_at
+        if "starts_at" in present and payload.starts_at is not None:
+            starts_at = resolve_schedule_datetime(payload.starts_at, business.timezone)
+        if "ends_at" in present and payload.ends_at is not None:
+            ends_at = resolve_schedule_datetime(payload.ends_at, business.timezone)
+
+        self._validate_exception_range(starts_at, ends_at, update=True)
+        self._assert_no_duplicate_exception(
+            business.id,
+            ScheduleExceptionType.CLOSURE.value,
+            starts_at,
+            ends_at,
+            exclude_id=exception.id,
+        )
+        self._assert_no_booking_conflicts(business.id, None, starts_at, ends_at)
+
+        exception.starts_at = starts_at
+        exception.ends_at = ends_at
+        exception.exception_type = ScheduleExceptionType.CLOSURE.value
+        if "reason" in present:
+            exception.reason = payload.reason
+
+        self.db.commit()
+        self.db.refresh(exception)
+        return self._to_exception_read(exception)
+
+    def delete_schedule_exception(
+        self,
+        business: Business,
+        exception_id: uuid.UUID,
+    ) -> None:
+        exception = self.repository.get_business_exception(business.id, exception_id)
+        if exception is None:
+            raise AppError(
+                404,
+                "SCHEDULE_EXCEPTION_NOT_FOUND",
+                "Schedule exception not found.",
+            )
+        self.repository.delete_exception(exception)
+        self.db.commit()
+
+    @staticmethod
+    def _resolve_exception_range(
+        business: Business,
+        from_date: date | None,
+        to_date: date | None,
+    ) -> tuple[datetime | None, datetime | None]:
+        if from_date is not None and to_date is not None:
+            if from_date > to_date:
+                raise AppError(
+                    422,
+                    "validation_error",
+                    "'from' must be on or before 'to'.",
+                )
+            if (to_date - from_date).days > _MAX_EXCEPTION_RANGE_DAYS:
+                raise AppError(
+                    422,
+                    "validation_error",
+                    f"The date range must not exceed {_MAX_EXCEPTION_RANGE_DAYS} days.",
+                )
+        range_start = (
+            local_date_start_utc(from_date, business.timezone) if from_date is not None else None
+        )
+        range_end = (
+            local_date_end_exclusive_utc(to_date, business.timezone)
+            if to_date is not None
+            else None
+        )
+        return range_start, range_end
+
+    @staticmethod
+    def _resolve_exception_times(
+        business: Business,
+        starts_at: datetime | date,
+        ends_at: datetime | date,
+    ) -> tuple[datetime, datetime]:
+        try:
+            resolved_start = resolve_schedule_datetime(starts_at, business.timezone)
+            resolved_end = resolve_schedule_datetime(ends_at, business.timezone)
+        except ValueError as exc:
+            raise AppError(422, "validation_error", str(exc)) from exc
+        return resolved_start, resolved_end
+
+    @staticmethod
+    def _validate_exception_range(
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        update: bool = False,
+    ) -> None:
+        if ends_at <= starts_at:
+            if update:
+                raise AppError(
+                    422,
+                    "INVALID_TIME_RANGE",
+                    "ends_at must be later than starts_at.",
+                )
+            raise AppError(
+                422,
+                "validation_error",
+                "ends_at must be later than starts_at.",
+            )
+
+    def _assert_no_duplicate_exception(
+        self,
+        business_id: uuid.UUID,
+        exception_type: str,
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        exclude_id: uuid.UUID | None = None,
+    ) -> None:
+        duplicate = self.repository.find_exact_business_exception(
+            business_id,
+            exception_type,
+            starts_at,
+            ends_at,
+            exclude_id=exclude_id,
+        )
+        if duplicate is not None:
+            raise AppError(
+                409,
+                "SCHEDULE_EXCEPTION_EXISTS",
+                "An identical schedule exception already exists.",
+            )
+
+    @staticmethod
+    def _assert_no_booking_conflicts(
+        business_id: uuid.UUID,
+        staff_id: uuid.UUID | None,
+        starts_at: datetime,
+        ends_at: datetime,
+    ) -> None:
+        conflicts = find_conflicting_bookings(business_id, staff_id, starts_at, ends_at)
+        if conflicts:
+            # TODO(bookings): include a serialisable list of conflicting bookings.
+            raise AppError(
+                409,
+                "BOOKING_CONFLICTS",
+                "The schedule exception conflicts with existing bookings.",
+            )
+
+    @staticmethod
+    def _to_exception_read(exception: ScheduleException) -> ScheduleExceptionRead:
+        return ScheduleExceptionRead(
+            id=exception.id,
+            business_id=exception.business_id,
+            staff_id=exception.staff_id,
+            starts_at=exception.starts_at,
+            ends_at=exception.ends_at,
+            type=ScheduleExceptionType(exception.exception_type),
+            reason=exception.reason,
+            created_at=exception.created_at,
+            updated_at=exception.updated_at,
+        )

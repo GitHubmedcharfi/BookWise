@@ -2,7 +2,7 @@
 
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +19,10 @@ from pydantic import (
 from app.db.models.schedule import ScheduleExceptionType
 from app.db.models.service import ServiceStatus
 from app.db.models.staff import StaffStatus
+from app.modules.schedules.timestamps import (
+    ensure_aware_utc,
+    parse_datetime_or_date,
+)
 
 
 def _dedupe_uuids(values: list[uuid.UUID]) -> list[uuid.UUID]:
@@ -46,13 +50,6 @@ def _normalize_phone(value: str | None) -> str | None:
     return stripped or None
 
 
-def _ensure_aware(value: datetime) -> datetime:
-    """Interpret naive timestamps as UTC and normalise all values to UTC."""
-    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def _validate_intervals(
     intervals: list["WorkingHoursInterval"],
 ) -> None:
@@ -63,8 +60,12 @@ def _validate_intervals(
     for weekday, day_intervals in by_weekday.items():
         ordered = sorted(day_intervals, key=lambda item: item.starts_at)
         for previous, current in zip(ordered, ordered[1:], strict=False):
-            if current.starts_at < previous.ends_at:
-                raise ValueError(f"Working intervals overlap on weekday {weekday}.")
+            if current.starts_at <= previous.ends_at:
+                raise ValueError(
+                    "Working intervals overlap or touch on weekday "
+                    f"{weekday}: {previous.starts_at}-{previous.ends_at} and "
+                    f"{current.starts_at}-{current.ends_at}."
+                )
 
 
 class StaffCreate(BaseModel):
@@ -234,26 +235,33 @@ class ScheduleExceptionCreate(BaseModel):
                 {
                     "starts_at": "2026-12-20T00:00:00Z",
                     "ends_at": "2026-12-27T00:00:00Z",
-                    "type": "VACATION",
+                    "type": "LEAVE",
                     "reason": "Annual leave",
                 }
             ]
         }
     )
 
-    starts_at: datetime
-    ends_at: datetime
+    starts_at: datetime | date
+    ends_at: datetime | date
     type: ScheduleExceptionType = Field(
-        default=ScheduleExceptionType.OTHER,
+        default=ScheduleExceptionType.LEAVE,
         validation_alias=AliasChoices("type", "exception_type"),
-        description="Vacation, sick leave, personal time off, or other.",
+        description="BREAK, LEAVE, or UNAVAILABLE. CLOSURE is business-wide only.",
     )
     reason: str | None = Field(default=None, max_length=500)
 
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def parse_timestamp(cls, value: object) -> object:
+        return parse_datetime_or_date(value)
+
     @field_validator("starts_at", "ends_at")
     @classmethod
-    def normalize_timestamp(cls, value: datetime) -> datetime:
-        return _ensure_aware(value)
+    def normalize_timestamp(cls, value: datetime | date) -> datetime | date:
+        if isinstance(value, datetime):
+            return ensure_aware_utc(value)
+        return value
 
     @field_validator("reason")
     @classmethod
@@ -265,7 +273,7 @@ class ScheduleExceptionCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_range(self) -> "ScheduleExceptionCreate":
-        if self.ends_at <= self.starts_at:
+        if type(self.starts_at) is type(self.ends_at) and self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be later than starts_at.")
         return self
 
@@ -275,8 +283,8 @@ class ScheduleExceptionUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
+    starts_at: datetime | date | None = None
+    ends_at: datetime | date | None = None
     type: ScheduleExceptionType | None = Field(
         default=None,
         validation_alias=AliasChoices("type", "exception_type"),
@@ -290,12 +298,25 @@ class ScheduleExceptionUpdate(BaseModel):
             raise ValueError("At least one field must be provided.")
         return data
 
+    @model_validator(mode="after")
+    def reject_null_type(self) -> "ScheduleExceptionUpdate":
+        if "type" in self.model_fields_set and self.type is None:
+            raise ValueError("type must not be null.")
+        return self
+
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def parse_timestamp(cls, value: object) -> object:
+        return parse_datetime_or_date(value)
+
     @field_validator("starts_at", "ends_at")
     @classmethod
-    def normalize_timestamp(cls, value: datetime | None) -> datetime | None:
+    def normalize_timestamp(cls, value: datetime | date | None) -> datetime | date | None:
         if value is None:
             return None
-        return _ensure_aware(value)
+        if isinstance(value, datetime):
+            return ensure_aware_utc(value)
+        return value
 
     @field_validator("reason")
     @classmethod
@@ -382,10 +403,11 @@ class StaffServicesRead(BaseModel):
 
 
 class ScheduleExceptionRead(BaseModel):
-    """A dated staff schedule exception."""
+    """A dated business closure or staff schedule exception."""
 
     id: uuid.UUID
-    staff_id: uuid.UUID
+    business_id: uuid.UUID
+    staff_id: uuid.UUID | None
     starts_at: datetime
     ends_at: datetime
     type: ScheduleExceptionType

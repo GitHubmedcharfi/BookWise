@@ -3,6 +3,7 @@ from datetime import datetime, time
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -20,11 +21,10 @@ from app.db.base import Base
 
 
 class ScheduleExceptionType(StrEnum):
-    VACATION = "VACATION"
-    SICK_LEAVE = "SICK_LEAVE"
-    PERSONAL = "PERSONAL"
+    BREAK = "BREAK"
+    LEAVE = "LEAVE"
     UNAVAILABLE = "UNAVAILABLE"
-    OTHER = "OTHER"
+    CLOSURE = "CLOSURE"
 
 
 _EXCEPTION_TYPE_VALUES = ", ".join(f"'{value}'" for value in ScheduleExceptionType)
@@ -40,7 +40,11 @@ class BusinessHours(Base):
     __tablename__ = "business_hours"
     __table_args__ = (
         CheckConstraint("weekday BETWEEN 0 AND 6", name="weekday_valid"),
-        CheckConstraint("opens_at < closes_at", name="opens_before_closes"),
+        CheckConstraint(
+            "(is_closed = true) OR "
+            "(opens_at IS NOT NULL AND closes_at IS NOT NULL AND opens_at < closes_at)",
+            name="open_interval_valid",
+        ),
         UniqueConstraint(
             "business_id",
             "weekday",
@@ -61,8 +65,14 @@ class BusinessHours(Base):
         nullable=False,
     )
     weekday: Mapped[int] = mapped_column(nullable=False)
-    opens_at: Mapped[time] = mapped_column(Time(timezone=False), nullable=False)
-    closes_at: Mapped[time] = mapped_column(Time(timezone=False), nullable=False)
+    is_closed: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    opens_at: Mapped[time | None] = mapped_column(Time(timezone=False))
+    closes_at: Mapped[time | None] = mapped_column(Time(timezone=False))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -123,7 +133,12 @@ class WorkingHours(Base):
 
 
 class ScheduleException(Base):
-    """A dated exception to a staff member's recurring working hours."""
+    """A dated exception to a business's or staff member's schedule.
+
+    Business-wide closures have ``staff_id IS NULL`` and are scoped by
+    ``business_id``.  Staff exceptions (BREAK, LEAVE, UNAVAILABLE) always
+    reference a staff profile in the same business.
+    """
 
     __tablename__ = "schedule_exceptions"
     __table_args__ = (
@@ -132,6 +147,12 @@ class ScheduleException(Base):
             f"exception_type IN ({_EXCEPTION_TYPE_VALUES})",
             name="type_valid",
         ),
+        CheckConstraint(
+            "(exception_type = 'CLOSURE' AND staff_id IS NULL) OR "
+            "(exception_type IN ('BREAK', 'LEAVE', 'UNAVAILABLE') AND staff_id IS NOT NULL)",
+            name="scope_valid",
+        ),
+        Index("ix_schedule_exceptions_business_id_starts_at", "business_id", "starts_at"),
         Index("ix_schedule_exceptions_staff_id_starts_at", "staff_id", "starts_at"),
     )
 
@@ -140,17 +161,21 @@ class ScheduleException(Base):
         primary_key=True,
         default=uuid.uuid4,
     )
-    staff_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("staff_profiles.id", ondelete="CASCADE"),
+    business_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    staff_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("staff_profiles.id", ondelete="CASCADE"),
+        nullable=True,
     )
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     exception_type: Mapped[str] = mapped_column(
         String(24),
         nullable=False,
-        default=ScheduleExceptionType.OTHER.value,
-        server_default=ScheduleExceptionType.OTHER.value,
+        default=ScheduleExceptionType.LEAVE.value,
+        server_default=ScheduleExceptionType.LEAVE.value,
     )
     reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(

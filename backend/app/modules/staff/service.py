@@ -13,6 +13,7 @@ from app.db.models import (
     Booking,
     BookingStatus,
     Business,
+    BusinessHours,
     BusinessMember,
     BusinessStatus,
     MemberRole,
@@ -28,6 +29,8 @@ from app.db.models import (
     UserStatus,
     WorkingHours,
 )
+from app.modules.schedules.conflicts import find_conflicting_bookings
+from app.modules.schedules.timestamps import resolve_schedule_datetime
 from app.modules.staff.repository import StaffRepository
 from app.modules.staff.schemas import (
     AssignedServiceRead,
@@ -489,6 +492,7 @@ class StaffServiceManager:
             )
             for item in payload.hours
         ]
+        self._validate_working_hours_against_business(staff.business_id, intervals)
 
         try:
             self.repository.replace_working_hours(staff.id, intervals)
@@ -521,11 +525,37 @@ class StaffServiceManager:
     ) -> ScheduleExceptionRead:
         staff = self._get_staff_in_business(business_id, staff_id)
         self._assert_staff_active(staff)
+        business = self._get_business(staff.business_id)
+
+        starts_at, ends_at = self._resolve_exception_times(
+            business,
+            payload.starts_at,
+            payload.ends_at,
+        )
+        self._assert_staff_exception_type(payload.type)
+        self._validate_exception_range(starts_at, ends_at)
+        self._assert_no_duplicate_staff_exception(
+            staff,
+            payload.type,
+            starts_at,
+            ends_at,
+        )
+        if payload.type in (
+            ScheduleExceptionType.LEAVE,
+            ScheduleExceptionType.UNAVAILABLE,
+        ):
+            self._assert_no_booking_conflicts(
+                staff.business_id,
+                staff.id,
+                starts_at,
+                ends_at,
+            )
 
         exception = ScheduleException(
+            business_id=staff.business_id,
             staff_id=staff.id,
-            starts_at=payload.starts_at,
-            ends_at=payload.ends_at,
+            starts_at=starts_at,
+            ends_at=ends_at,
             exception_type=payload.type.value,
             reason=payload.reason,
         )
@@ -551,6 +581,7 @@ class StaffServiceManager:
         payload: ScheduleExceptionUpdate,
     ) -> ScheduleExceptionRead:
         staff = self._get_staff_in_business(business_id, staff_id)
+        business = self._get_business(staff.business_id)
         exception = self.repository.get_exception(staff.id, exception_id)
         if exception is None:
             raise AppError(
@@ -560,22 +591,42 @@ class StaffServiceManager:
             )
 
         present = payload.present_fields()
+        starts_at = exception.starts_at
+        ends_at = exception.ends_at
+        exception_type = ScheduleExceptionType(exception.exception_type)
+
         if "starts_at" in present and payload.starts_at is not None:
-            exception.starts_at = payload.starts_at
+            starts_at = resolve_schedule_datetime(payload.starts_at, business.timezone)
         if "ends_at" in present and payload.ends_at is not None:
-            exception.ends_at = payload.ends_at
+            ends_at = resolve_schedule_datetime(payload.ends_at, business.timezone)
         if "type" in present and payload.type is not None:
-            exception.exception_type = payload.type.value
+            exception_type = payload.type
+
+        self._assert_staff_exception_type(exception_type)
+        self._validate_exception_range(starts_at, ends_at, update=True)
+        self._assert_no_duplicate_staff_exception(
+            staff,
+            exception_type,
+            starts_at,
+            ends_at,
+            exclude_id=exception.id,
+        )
+        if exception_type in (
+            ScheduleExceptionType.LEAVE,
+            ScheduleExceptionType.UNAVAILABLE,
+        ):
+            self._assert_no_booking_conflicts(
+                staff.business_id,
+                staff.id,
+                starts_at,
+                ends_at,
+            )
+
+        exception.starts_at = starts_at
+        exception.ends_at = ends_at
+        exception.exception_type = exception_type.value
         if "reason" in present:
             exception.reason = payload.reason
-
-        if exception.ends_at <= exception.starts_at:
-            self.db.rollback()
-            raise AppError(
-                422,
-                "INVALID_TIME_RANGE",
-                "ends_at must be later than starts_at.",
-            )
 
         self.db.commit()
         self.db.refresh(exception)
@@ -615,6 +666,144 @@ class StaffServiceManager:
                 422,
                 "STAFF_INACTIVE",
                 "Cannot assign work to an inactive staff member.",
+            )
+
+    def _get_business(self, business_id: uuid.UUID) -> Business:
+        business = self.db.get(Business, business_id)
+        if business is None:
+            raise AppError(404, "BUSINESS_NOT_FOUND", "Business not found.")
+        return business
+
+    @staticmethod
+    def _resolve_exception_times(
+        business: Business,
+        starts_at,
+        ends_at,
+    ) -> tuple[datetime, datetime]:
+        try:
+            resolved_start = resolve_schedule_datetime(starts_at, business.timezone)
+            resolved_end = resolve_schedule_datetime(ends_at, business.timezone)
+        except ValueError as exc:
+            raise AppError(422, "validation_error", str(exc)) from exc
+        return resolved_start, resolved_end
+
+    @staticmethod
+    def _assert_staff_exception_type(exception_type: ScheduleExceptionType) -> None:
+        if exception_type == ScheduleExceptionType.CLOSURE:
+            raise AppError(
+                422,
+                "validation_error",
+                "CLOSURE exceptions are business-wide and cannot target a staff member.",
+            )
+
+    @staticmethod
+    def _validate_exception_range(
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        update: bool = False,
+    ) -> None:
+        if ends_at <= starts_at:
+            if update:
+                raise AppError(
+                    422,
+                    "INVALID_TIME_RANGE",
+                    "ends_at must be later than starts_at.",
+                )
+            raise AppError(
+                422,
+                "validation_error",
+                "ends_at must be later than starts_at.",
+            )
+
+    def _assert_no_duplicate_staff_exception(
+        self,
+        staff: StaffProfile,
+        exception_type: ScheduleExceptionType,
+        starts_at: datetime,
+        ends_at: datetime,
+        *,
+        exclude_id: uuid.UUID | None = None,
+    ) -> None:
+        duplicate = self.repository.find_exact_exception(
+            staff.business_id,
+            staff.id,
+            exception_type.value,
+            starts_at,
+            ends_at,
+            exclude_id=exclude_id,
+        )
+        if duplicate is not None:
+            raise AppError(
+                409,
+                "SCHEDULE_EXCEPTION_EXISTS",
+                "An identical schedule exception already exists.",
+            )
+
+    @staticmethod
+    def _assert_no_booking_conflicts(
+        business_id: uuid.UUID,
+        staff_id: uuid.UUID,
+        starts_at: datetime,
+        ends_at: datetime,
+    ) -> None:
+        conflicts = find_conflicting_bookings(business_id, staff_id, starts_at, ends_at)
+        if conflicts:
+            # TODO(bookings): include a serialisable list of conflicting bookings.
+            raise AppError(
+                409,
+                "BOOKING_CONFLICTS",
+                "The schedule exception conflicts with existing bookings.",
+            )
+
+    def _validate_working_hours_against_business(
+        self,
+        business_id: uuid.UUID,
+        intervals: list[WorkingHours],
+    ) -> None:
+        business_hours = self.repository.list_business_hours(business_id)
+        by_weekday: dict[int, list[BusinessHours]] = {}
+        for row in business_hours:
+            by_weekday.setdefault(row.weekday, []).append(row)
+
+        offending: list[dict[str, object]] = []
+        for interval in intervals:
+            day_rows = by_weekday.get(interval.weekday, [])
+            if not day_rows or any(row.is_closed for row in day_rows):
+                offending.append(
+                    {
+                        "weekday": interval.weekday,
+                        "starts_at": interval.starts_at.isoformat(),
+                        "ends_at": interval.ends_at.isoformat(),
+                        "reason": "BUSINESS_CLOSED",
+                    }
+                )
+                continue
+
+            inside_business_hours = any(
+                row.opens_at is not None
+                and row.closes_at is not None
+                and row.opens_at <= interval.starts_at
+                and interval.ends_at <= row.closes_at
+                for row in day_rows
+                if not row.is_closed
+            )
+            if not inside_business_hours:
+                offending.append(
+                    {
+                        "weekday": interval.weekday,
+                        "starts_at": interval.starts_at.isoformat(),
+                        "ends_at": interval.ends_at.isoformat(),
+                        "reason": "OUTSIDE_BUSINESS_HOURS",
+                    }
+                )
+
+        if offending:
+            raise AppError(
+                422,
+                "validation_error",
+                "Working hours must fall inside the business opening hours.",
+                details=[{"field": "hours", "offending_intervals": offending}],
             )
 
     def _apply_status_change(
@@ -659,6 +848,7 @@ class StaffServiceManager:
     def _to_exception_read(exception: ScheduleException) -> ScheduleExceptionRead:
         return ScheduleExceptionRead(
             id=exception.id,
+            business_id=exception.business_id,
             staff_id=exception.staff_id,
             starts_at=exception.starts_at,
             ends_at=exception.ends_at,

@@ -110,17 +110,31 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 |--------|------|------|-------------|
 | GET | `/businesses/{business_id}/hours` | ✅ MEMBER | Weekly business opening hours |
 | PUT | `/businesses/{business_id}/hours` | ✅ OWNER | Replace weekly opening hours |
+| GET | `/businesses/{business_id}/schedule-exceptions` | ✅ MEMBER | List business-wide closures |
+| POST | `/businesses/{business_id}/schedule-exceptions` | ✅ OWNER | Create a business-wide closure |
+| PATCH | `/businesses/{business_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Update a business-wide closure |
+| DELETE | `/businesses/{business_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Delete a business-wide closure |
 | GET | `/businesses/{business_id}/staff/{staff_id}/working-hours` | ✅ MEMBER | Staff weekly working hours |
 | PUT | `/businesses/{business_id}/staff/{staff_id}/working-hours` | ✅ OWNER | Replace staff weekly working hours |
-| GET | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ MEMBER | List dated exceptions |
-| POST | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ OWNER | Create an exception (vacation, sick leave, PTO…) |
-| PATCH | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Update an exception |
-| DELETE | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Delete an exception |
+| GET | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ MEMBER | List staff exceptions |
+| POST | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions` | ✅ OWNER | Create a staff exception (BREAK, LEAVE, UNAVAILABLE) |
+| PATCH | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Update a staff exception |
+| DELETE | `/businesses/{business_id}/staff/{staff_id}/schedule-exceptions/{exception_id}` | ✅ OWNER | Delete a staff exception |
 
 > **Notes**
 > - Weekdays use ISO numbering (`0` = Monday … `6` = Sunday).
 > - Multiple intervals per weekday model split shifts; gaps model breaks.
->   A day without intervals is closed.
+>   A day without intervals is closed; `is_closed=true` marks it explicitly.
+> - Business-wide closures use `type=CLOSURE` and `staff_id=null`. Staff
+>   exceptions use `BREAK`, `LEAVE`, or `UNAVAILABLE`; `CLOSURE` is rejected.
+> - Date-only values are interpreted at local midnight in the business
+>   timezone and stored as UTC instants. Datetimes must include an offset.
+> - Staff working hours must fit inside the business opening hours for that
+>   weekday; closed days and outside-hours intervals are rejected.
+> - Exact duplicate exceptions return `409 SCHEDULE_EXCEPTION_EXISTS`;
+>   overlapping non-identical exceptions remain allowed.
+> - Business closure reads accept optional inclusive `from`/`to` local dates
+>   (max 366 days) plus `limit`/`offset` pagination.
 > - Staff invitations are not implemented: staff must already have an account.
 > - `PATCH /staff/{staff_id}` and `PUT /staff/{staff_id}/services` remain as
 >   hidden legacy aliases and are not part of the documented API.
@@ -153,6 +167,8 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 | 409 | `STAFF_ALREADY_EXISTS` | User is already an ACTIVE staff member of this business |
 | 409 | `STAFF_HAS_UPCOMING_BOOKINGS` | Cannot deactivate staff with future CONFIRMED bookings |
 | 409 | `SERVICE_NAME_EXISTS` | An ACTIVE service with the same name already exists in this business |
+| 409 | `SCHEDULE_EXCEPTION_EXISTS` | An identical schedule exception already exists |
+| 409 | `BOOKING_CONFLICTS` | The schedule exception conflicts with existing bookings |
 | 422 | `validation_error` | Validation failed (including overlapping/invalid intervals) |
 | 422 | `FIELD_IMMUTABLE` | Attempted to change an immutable field (`currency`) |
 | 422 | `INVALID_STATUS_TRANSITION` | Status change not permitted (e.g. → SUSPENDED by non-admin) |
@@ -175,7 +191,8 @@ backend/
 │       ├── 20261130_0003_create_businesses.py
 │       ├── 20261201_0004_create_services_staff_bookings.py
 │       ├── 20261203_0005_create_schedules.py
-│       └── 20261203_0006_service_catalogue.py
+│       ├── 20261203_0006_service_catalogue.py
+│       └── 20261204_0007_schedule_exception_constraints.py
 ├── app/
 │   ├── api/v1/router.py
 │   ├── core/
@@ -207,6 +224,9 @@ backend/
 │   │   │   ├── router.py
 │   │   │   ├── schemas.py
 │   │   │   └── service.py
+│   │   ├── schedules/
+│   │   │   ├── conflicts.py       ← booking conflict hook
+│   │   │   └── timestamps.py      ← timezone/date parsing
 │   │   ├── staff/
 │   │   │   ├── repository.py
 │   │   │   ├── router.py
@@ -219,6 +239,7 @@ backend/
     ├── test_auth_*.py
     ├── test_businesses.py
     ├── test_business_staff_management.py
+    ├── test_schedules.py
     ├── test_services.py
     └── test_staff.py
 ```
@@ -231,15 +252,16 @@ backend/
 from app.modules.businesses.dependencies import require_business_access, BusinessContext
 from app.db.models.business import MemberRole
 
+
 # In any future router (services, staff, schedules, bookings):
 @router.get("/businesses/{business_id}/services")
 def list_services(
-    ctx: Annotated[BusinessContext, Depends(
-        require_business_access(roles=(MemberRole.OWNER, MemberRole.STAFF))
-    )],
+    ctx: Annotated[
+        BusinessContext,
+        Depends(require_business_access(roles=(MemberRole.OWNER, MemberRole.STAFF))),
+    ],
     db: DbSession,
-) -> list[ServiceRead]:
-    ...
+) -> list[ServiceRead]: ...
 ```
 
 Failure modes: `BUSINESS_NOT_FOUND` (404), `NOT_A_BUSINESS_MEMBER` (403),

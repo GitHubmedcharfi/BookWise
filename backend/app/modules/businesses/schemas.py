@@ -2,10 +2,23 @@
 
 import uuid
 from collections import defaultdict
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from app.db.models.schedule import ScheduleExceptionType
+from app.modules.schedules.timestamps import (
+    ensure_aware_utc,
+    parse_datetime_or_date,
+)
 
 
 def _validate_timezone(value: str) -> str:
@@ -179,15 +192,30 @@ class BusinessHoursInterval(BaseModel):
 
     ``weekday`` follows ISO numbering: 0 = Monday, 6 = Sunday.  Multiple
     intervals for the same weekday model split shifts or lunch breaks; a
-    weekday without intervals is closed.
+    weekday without intervals is closed.  Set ``is_closed`` to mark a weekday
+    explicitly closed; opening times are then optional.
     """
 
     weekday: int = Field(ge=0, le=6, description="0 = Monday, 6 = Sunday")
-    opens_at: time = Field(description="Local opening time (business timezone).")
-    closes_at: time = Field(description="Local closing time (business timezone).")
+    is_closed: bool = Field(
+        default=False,
+        description="When true, the weekday is explicitly closed.",
+    )
+    opens_at: time | None = Field(
+        default=None,
+        description="Local opening time (business timezone); required unless closed.",
+    )
+    closes_at: time | None = Field(
+        default=None,
+        description="Local closing time (business timezone); required unless closed.",
+    )
 
     @model_validator(mode="after")
     def validate_interval(self) -> "BusinessHoursInterval":
+        if self.is_closed:
+            return self
+        if self.opens_at is None or self.closes_at is None:
+            raise ValueError("opens_at and closes_at are required unless is_closed is true.")
         if self.opens_at >= self.closes_at:
             raise ValueError("opens_at must be earlier than closes_at.")
         return self
@@ -225,10 +253,23 @@ class BusinessHoursUpdate(BaseModel):
             by_weekday[interval.weekday].append(interval)
 
         for weekday, intervals in by_weekday.items():
-            ordered = sorted(intervals, key=lambda item: item.opens_at)
+            closed = [interval for interval in intervals if interval.is_closed]
+            if len(closed) > 1:
+                raise ValueError(f"Duplicate closed rows for weekday {weekday}.")
+            if closed and len(intervals) > 1:
+                raise ValueError(f"Weekday {weekday} cannot be both closed and open.")
+
+            open_intervals = [interval for interval in intervals if not interval.is_closed]
+            ordered = sorted(open_intervals, key=lambda item: item.opens_at)
             for previous, current in zip(ordered, ordered[1:], strict=False):
+                if previous.closes_at is None or current.opens_at is None:
+                    continue
                 if current.opens_at < previous.closes_at:
-                    raise ValueError(f"Opening intervals overlap on weekday {weekday}.")
+                    raise ValueError(
+                        "Opening intervals overlap on weekday "
+                        f"{weekday}: {previous.opens_at}-{previous.closes_at} and "
+                        f"{current.opens_at}-{current.closes_at}."
+                    )
         return self
 
 
@@ -237,3 +278,147 @@ class BusinessHoursRead(BaseModel):
 
     business_id: uuid.UUID
     hours: list[BusinessHoursItem]
+
+
+class BusinessScheduleExceptionCreate(BaseModel):
+    """Request body for a business-wide closure."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "starts_at": "2026-12-24T00:00:00Z",
+                    "ends_at": "2026-12-26T00:00:00Z",
+                    "type": "CLOSURE",
+                    "reason": "Public holiday",
+                }
+            ]
+        },
+    )
+
+    starts_at: datetime | date
+    ends_at: datetime | date
+    type: ScheduleExceptionType = Field(
+        default=ScheduleExceptionType.CLOSURE,
+        validation_alias=AliasChoices("type", "exception_type"),
+        description="Business-wide exceptions must be CLOSURE.",
+    )
+    staff_id: uuid.UUID | None = Field(
+        default=None,
+        description="Must be null; closures are business-wide.",
+    )
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def parse_timestamp(cls, value: object) -> object:
+        return parse_datetime_or_date(value)
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime | date) -> datetime | date:
+        if isinstance(value, datetime):
+            return ensure_aware_utc(value)
+        return value
+
+    @field_validator("type")
+    @classmethod
+    def validate_closure_type(cls, value: ScheduleExceptionType) -> ScheduleExceptionType:
+        if value != ScheduleExceptionType.CLOSURE:
+            raise ValueError("Business-wide exceptions must use type CLOSURE.")
+        return value
+
+    @field_validator("staff_id")
+    @classmethod
+    def validate_staff_id(cls, value: uuid.UUID | None) -> uuid.UUID | None:
+        if value is not None:
+            raise ValueError("Business-wide closures cannot reference a staff member.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "BusinessScheduleExceptionCreate":
+        if type(self.starts_at) is type(self.ends_at) and self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be later than starts_at.")
+        return self
+
+
+class BusinessScheduleExceptionUpdate(BaseModel):
+    """Partial update body for a business-wide closure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    starts_at: datetime | date | None = None
+    ends_at: datetime | date | None = None
+    type: ScheduleExceptionType | None = Field(
+        default=None,
+        validation_alias=AliasChoices("type", "exception_type"),
+    )
+    staff_id: uuid.UUID | None = Field(
+        default=None,
+        description="Must be null; closures are business-wide.",
+    )
+    reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_empty_body(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data:
+            raise ValueError("At least one field must be provided.")
+        return data
+
+    @model_validator(mode="after")
+    def reject_null_type(self) -> "BusinessScheduleExceptionUpdate":
+        if "type" in self.model_fields_set and self.type is None:
+            raise ValueError("type must not be null.")
+        return self
+
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def parse_timestamp(cls, value: object) -> object:
+        return parse_datetime_or_date(value)
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime | date | None) -> datetime | date | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return ensure_aware_utc(value)
+        return value
+
+    @field_validator("type")
+    @classmethod
+    def validate_closure_type(
+        cls,
+        value: ScheduleExceptionType | None,
+    ) -> ScheduleExceptionType | None:
+        if value is not None and value != ScheduleExceptionType.CLOSURE:
+            raise ValueError("Business-wide exceptions must use type CLOSURE.")
+        return value
+
+    @field_validator("staff_id")
+    @classmethod
+    def validate_staff_id(cls, value: uuid.UUID | None) -> uuid.UUID | None:
+        if value is not None:
+            raise ValueError("Business-wide closures cannot reference a staff member.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    def present_fields(self) -> set[str]:
+        return self.model_fields_set
