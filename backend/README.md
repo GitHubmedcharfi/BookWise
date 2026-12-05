@@ -166,6 +166,72 @@ All endpoints are under `/api/v1`.  Interactive docs at `/docs`.
 > - `PATCH /staff/{staff_id}` and `PUT /staff/{staff_id}/services` remain as
 >   hidden legacy aliases and are not part of the documented API.
 
+### Availability (`/api/v1`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/businesses/{business_id}/availability` | Public | Search advisory slots for a service |
+
+**Query parameters:**
+- `service_id` (required): UUID of an ACTIVE service belonging to the business
+- `date_from` (required): First local date, `YYYY-MM-DD`
+- `date_to` (optional): Last local date, `YYYY-MM-DD` (defaults to `date_from`; max 14-day range)
+- `staff_id` (optional): UUID of an ACTIVE, service-qualified staff member
+
+**Example (no auth required):**
+```bash
+curl "https://api.bookwise.example/api/v1/businesses/6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f/availability?service_id=7c9e6679-7425-40de-944b-e07fc1f90ae7&date_from=2026-12-07&date_to=2026-12-08"
+```
+
+**Response (200):**
+```json
+{
+  "timezone": "Africa/Tunis",
+  "service": {
+    "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "name": "Signature Haircut",
+    "duration_minutes": 30,
+    "buffer_minutes": 10
+  },
+  "slots": [
+    {
+      "starts_at": "2026-12-07T09:00:00Z",
+      "ends_at": "2026-12-07T09:40:00Z",
+      "staff_id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+      "staff_display_name": "Ali Barber"
+    }
+  ],
+  "slots_are_advisory": true,
+  "notice": "Slots are advisory and are not held or reserved."
+}
+```
+
+> **Public availability notes**
+> - The endpoint is fully public: no authentication required. Invalid or expired
+>   Bearer tokens are ignored (treated as anonymous) and do **not** return 401.
+> - Only ACTIVE businesses and ACTIVE services are visible; paused/suspended
+>   businesses and inactive services return the same `404 BUSINESS_NOT_FOUND` /
+>   `SERVICE_NOT_FOUND` as a nonexistent id.
+> - Only ACTIVE staff assigned to the service are considered. If `staff_id` is
+>   provided but the staff member is not qualified, inactive, or belongs to
+>   another business, the response is `404 STAFF_NOT_FOUND`.
+> - Occupied length = `duration_minutes + buffer_minutes` (BR-004). Candidate
+>   starts are aligned to the clock grid in the business timezone at the
+>   configured granularity (default 15 minutes).
+> - Slots are clipped to the intersection of business hours and staff working
+>   hours, and exclude business-wide closures, staff exceptions (BREAK/LEAVE/
+>   UNAVAILABLE), and active bookings (via `BusyIntervalProvider`).
+> - Past slots (relative to `now` in UTC) and dates beyond the booking horizon
+>   (default 60 days) are excluded. Range over 14 days or past the horizon
+>   returns `422 validation_error`.
+> - **Slots are advisory and not reserved** (BR-009). The response includes
+>   `slots_are_advisory: true` and a human-readable notice. No booking IDs,
+>   customer data, or reasons for unavailability are exposed.
+> - Responses include `Cache-Control: no-store` to prevent caching of advisory
+>   slot data.
+> - Timezone handling uses IANA zoneinfo; DST transitions are handled safely
+>   (nonexistent local times are skipped).
+
 ---
 
 ## Error codes
